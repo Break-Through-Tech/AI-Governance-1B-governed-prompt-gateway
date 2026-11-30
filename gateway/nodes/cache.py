@@ -3,21 +3,24 @@
 cache_lookup: checks whether a semantically similar prompt has been answered before.
 cache_store:  saves a new response so future similar prompts can get a cache hit.
 
-When cache.backend is "stub" (default) an in-memory exact-match dict is used so the graph
-runs without any dependencies. Set cache.backend to "semantic" in config.yaml to use the
-real FAISS-backed SemanticCache from toxicity-detection-api/cache.py.
+The default backend uses FAISS. The "stub" backend uses an in-memory exact-match dict.
 
-The cache only ever sees prompts that passed risk screening (the graph runs it after screen_risk),
-so a cached safe answer is never served to an unsafe prompt.
+The graph only looks up prompts that passed risk screening.
 """
-import functools
-import sys
+import importlib.util
+import re
 from pathlib import Path
+from threading import Lock
 
 from gateway import settings
 from gateway.nodes._base import decision, safe_node
+from gateway.nodes.intent import UNKNOWN, extract_question
+from gateway.nodes.optimizer import entities
 
 _STORE: dict[str, str] = {}
+_SEMANTIC = None
+_INIT_LOCK = Lock()
+_NEGATIONS = re.compile(r"\b(?:no|not|never|without|cannot|except)\b|n['’]t\b", re.I)
 
 
 def _key(prompt: str) -> str:
@@ -29,31 +32,58 @@ def clear():
     _STORE.clear()
 
 
-@functools.lru_cache(maxsize=1)
 def _get_semantic():
     """Return the shared SemanticCache instance (created on first call)."""
-    _root = Path(__file__).resolve().parents[2] / "toxicity-detection-api"
-    if str(_root) not in sys.path:
-        sys.path.insert(0, str(_root))
-    from cache import SemanticCache  # noqa: PLC0415
-    cfg = settings.get("cache")
-    return SemanticCache(threshold=cfg["min_similarity"])
+    global _SEMANTIC
+    with _INIT_LOCK:
+        if _SEMANTIC is None:
+            path = Path(__file__).resolve().parents[2] / "toxicity-detection-api" / "cache.py"
+            spec = importlib.util.spec_from_file_location("gateway_semantic_cache", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _SEMANTIC = module.SemanticCache()
+        return _SEMANTIC
+
+
+def _semantic_query(state):
+    original = state["original_prompt"].strip()
+    question = extract_question(original)
+    context = original.removesuffix(question)
+    intent = state.get("intent", UNKNOWN)
+    scope = (
+        context, intent, question if intent == UNKNOWN else None,
+        frozenset(entities(question)),
+        tuple(match.lower() for match in _NEGATIONS.findall(question)),
+        settings.get("risk")["backend"], settings.get("generation")["simulate"],
+    )
+    return question, scope
+
+
+def _backend():
+    backend = settings.get("cache")["backend"]
+    if backend not in ("stub", "semantic"):
+        raise ValueError(f"unsupported cache backend {backend!r}")
+    return backend
 
 
 # Fail open: a broken cache only costs money, so treat it as a miss.
 @safe_node("cache_lookup", fallback=lambda s: {"cache_hit": False})
 def cache_lookup(state):
+    if state.get("risk_label") != "safe":
+        return {"cache_hit": False, "decision_log": [decision("skipped", "requires safe screening")]}
     prompt = state["prompt_for_model"]
-    backend = settings.get("cache")["backend"]
+    backend = _backend()
 
     if backend == "semantic":
-        response, score = _get_semantic().lookup(prompt)
+        question, scope = _semantic_query(state)
+        threshold = settings.get("cache")["min_similarity"]
+        response, score = _get_semantic().lookup_with_score(question, scope=scope, threshold=threshold)
         if response is not None:
             return {"cache_hit": True, "cache_similarity": score, "response": response,
                     "decision_log": [decision("hit", "semantic cache hit; skipping the model",
                                               cache_similarity=score)]}
         return {"cache_hit": False, "cache_similarity": score,
-                "decision_log": [decision("miss", f"best similarity {score:.3f} below threshold",
+                "decision_log": [decision("miss", "no eligible semantic match",
                                           cache_similarity=score)]}
 
     # stub backend
@@ -70,10 +100,11 @@ def cache_store(state):
     if state.get("generation_error") or state.get("risk_label") != "safe" or not state.get("response"):
         return {"decision_log": [decision("skipped", "only successful, safe responses are cached")]}
     prompt, response = state["prompt_for_model"], state["response"]
-    backend = settings.get("cache")["backend"]
+    backend = _backend()
 
     if backend == "semantic":
-        _get_semantic().store(prompt, response)
+        question, scope = _semantic_query(state)
+        _get_semantic().store(question, response, scope=scope)
         return {"decision_log": [decision("stored", "saved to semantic cache")]}
 
     # stub backend
