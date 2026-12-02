@@ -1,8 +1,8 @@
 # Gateway Backend: LangGraph Framework
 
-> **Status: scaffold built.** All 10 nodes exist and the full graph runs end to end. `optimize_prompt` and
-> `verify_fidelity` are real; the other 8 are **stubs** that return plausible values so the graph works
-> while each owner builds theirs. This document is the contract every node owner builds against.
+> **Status.** All 10 nodes are wired. Intent and risk screening use trained models. Optimization,
+> fidelity checks, semantic caching, model routing, and audit are implemented. Generation is simulated.
+> This document is the contract every node owner builds against.
 > Change the README first, then the code.
 
 **Quick start** (from the repo root, Python 3.12+):
@@ -110,11 +110,13 @@ related pipeline steps, not tied to one person.
   It sets `prompt_for_model`, the prompt every later node uses, and `model_input_tokens`.
   On the UI's sample prompt, full mode reaches −50% but context pruning drops the `Auto §9.4` line, so check 2
   fails. The retry in safe mode reaches −29% and passes.
-- **`cache_lookup` / `cache_store`**: embedding search over previously answered prompts. Lookup runs on
-  `prompt_for_model`, because the normalized text gives more cache hits. Only successful, safe responses
-  are stored. The cache runs **after** risk screening on purpose. In embedding space, "how do I protect my
-  computer from hackers" sits close to "how do I hack into someone's computer", so a cache placed before
-  screening could hand a cached safe answer to an unsafe prompt.
+- **`cache_lookup` / `cache_store`**: use a process-local FAISS index by default. The semantic backend
+  embeds the original question and checks the original context, intent, numeric entities, and negation
+  markers before reusing an answer. Unknown intents require an exact question match. Lookup runs only
+  after risk screening, and only successful, safe responses are stored. The default similarity cutoff
+  is `0.90`. The `stub` backend uses normalized exact matches on `prompt_for_model` and keeps graph-path
+  tests independent of the encoder. Install CPU PyTorch before the gateway requirements for model-backed
+  runs. The encoder loads lazily and can download its weights on first use.
 - **`route_model`**: picks the cheapest tier (Small / Medium / Large, using the model list in the UI) that
   meets the intent's complexity and risk requirements. It skips any model in
   `failed_models`.
@@ -295,10 +297,10 @@ gateway/
 ├── nodes/
 │   ├── __init__.py        ← NODES: name → function, in pipeline order
 │   ├── _base.py           ← safe_node decorator, decision() log helper
-│   ├── intent.py          ← classify_intent                      STUB
-│   ├── risk.py            ← screen_risk (STUB), handle_unsafe
+│   ├── intent.py          ← model-backed classify_intent
+│   ├── risk.py            ← model-backed screen_risk, handle_unsafe
 │   ├── optimizer.py       ← optimize_prompt, verify_fidelity      REAL
-│   ├── cache.py           ← cache_lookup, cache_store             STUB (exact match)
+│   ├── cache.py           ← cache_lookup, cache_store (FAISS or exact match)
 │   ├── routing.py         ← route_model                           intent/risk-based selection + model fallback
 │   ├── generate.py        ← generate_response                     SIMULATED
 │   └── audit.py           ← finalize_audit                        REAL

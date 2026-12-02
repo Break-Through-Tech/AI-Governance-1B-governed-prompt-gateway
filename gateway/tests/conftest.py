@@ -9,7 +9,8 @@ from gateway.nodes import intent
 def empty_cache():
     """Every test starts with an empty stub cache."""
     cache.clear()
-    yield
+    with settings.override({"cache": {"backend": "stub"}}):
+        yield
     cache.clear()
 
 
