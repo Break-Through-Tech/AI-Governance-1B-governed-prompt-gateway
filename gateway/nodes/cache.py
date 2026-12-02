@@ -1,4 +1,8 @@
-"""Nodes 6 and 9: cache_lookup and cache_store. Owner: Vanessa."""
+"""Vanessa's semantic cache for nodes 6 and 9.
+
+The FAISS backend finds similar questions after risk screening. The stub
+backend uses in-memory exact matches.
+"""
 import importlib.util
 import re
 from pathlib import Path

@@ -4,6 +4,10 @@ The gateway runs ten LangGraph nodes for safety screening, intent, prompt optimi
 fidelity, semantic caching, routing, generation, and audit. Follow [RUN_DEMO.md](../RUN_DEMO.md)
 to install dependencies, start FastAPI, and run the regression tests.
 
+From the repository root, run `python -m gateway.evals.risk_eval` to evaluate the risk screen
+or `python -m gateway.evals.cache_eval` to evaluate semantic cache matches. The evaluation
+sources and teammate results are in [gateway/evals](evals/).
+
 ```bash
 python -m gateway.graph --json "Is hail damage covered?"
 python -m gateway.graph --diagram
@@ -99,11 +103,11 @@ related pipeline steps, not tied to one person.
   It sets `prompt_for_model`, the prompt every later node uses, and `model_input_tokens`.
   On the UI's sample prompt, full mode reaches −50% but context pruning drops the `Auto §9.4` line, so check 2
   fails. The retry in safe mode reaches −29% and passes.
-- **`cache_lookup` / `cache_store`**: embedding search over previously answered prompts. Lookup runs on
-  `prompt_for_model`, because the normalized text gives more cache hits. Only successful, safe responses
-  are stored. The cache runs **after** risk screening on purpose. In embedding space, "how do I protect my
-  computer from hackers" sits close to "how do I hack into someone's computer", so a cache placed before
-  screening could hand a cached safe answer to an unsafe prompt.
+- **`cache_lookup` / `cache_store`**: the default process-local FAISS cache embeds the original question.
+  Reuse requires matching context, intent, numeric entities, and negation markers. Unknown intents
+  require an exact question match. Lookup runs after risk screening, and only safe, successful
+  responses are stored. The default similarity cutoff is `0.90`. Generation modes use separate
+  cache scopes. Local reuse also requires a matching demo tier and installed model revisions.
 - **`route_model`**: picks the cheapest tier (Small / Medium / Large, using the model list in the UI) that
   meets the intent's complexity and risk requirements. It skips any model in
   `failed_models`.

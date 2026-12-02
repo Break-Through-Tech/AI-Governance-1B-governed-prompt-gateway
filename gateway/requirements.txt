@@ -4,6 +4,10 @@
 langgraph==1.2.20
 pyyaml==6.0.3
 
-# Regression tests and FastAPI TestClient.
+# Offline regression tests and FastAPI TestClient.
 pytest==9.2.0
 httpx==0.28.1
+
+# Optional optimizer counters are configured in config.yaml.
+# The spaCy counter uses the spaCy dependency in the root requirements.txt.
+# The Hugging Face counter uses tokenizers from the model dependencies.
