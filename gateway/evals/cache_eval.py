@@ -68,19 +68,13 @@ def main():
         # embeddings are normalized, so the dot product is the cosine similarity
         return float((backend.get_embedding(a) @ backend.get_embedding(b).T)[0][0])
 
-    def reset():
-        backend.index.reset()
-        backend.queries.clear()
-        backend.results.clear()
-        backend.scopes.clear()
-
     rows = []
     # min_similarity = -1 makes every guard-eligible match a hit, so cache_hit says whether the
     # guards allowed the match at all and cache_similarity is the true embedding score.
     with settings.override({"cache": {"backend": "semantic", "min_similarity": -1.0}}):
         for should_hit, group in ((True, SIMILAR), (False, DIFFERENT)):
             for a, b in group:
-                reset()
+                cache.clear()
                 first = run(a)
                 second = run(b)
                 rows.append({
@@ -90,7 +84,7 @@ def main():
                     "guards_allow": bool(second.get("cache_hit")),
                     "gateway_similarity": float(second.get("cache_similarity") or 0.0),
                 })
-    reset()
+    cache.clear()
 
     valid = [r for r in rows if r["stored"]]
     n_same = sum(r["should_hit"] for r in valid) or 1

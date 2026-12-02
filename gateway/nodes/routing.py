@@ -5,13 +5,13 @@ requirements. Chooses the cheapest available model within that tier, excluding
 failed models, and moves to higher tiers when needed. 
 
 Cost estimates cover input tokens only 
+
+If there is no model left to try, route_model returns an empty model_id.
+Then the graph skips generate_response and goes straight to finalize_audit.
 """
 from gateway import settings
 from gateway.nodes._base import decision, safe_node
-
-
-def _models():
-    return {m["id"]: m for m in settings.get("routing")["models"]}
+from gateway.nodes.generate import ollama_inventory, ollama_model_tag, provider_available, provider_model_id
 
 
 def pick_model(minimum_tier: str, failed: list[str]) -> dict:
@@ -20,10 +20,19 @@ def pick_model(minimum_tier: str, failed: list[str]) -> dict:
     tiers = cfg["tier_order"]
     
     #finds where to begin
-    start_tier = tiers.index(minimum_tier) 
+    start_tier = tiers.index(minimum_tier)
     
+    simulated = settings.generation_simulated()
+    models = settings.generation_models()
     for tier in tiers[start_tier:]:
-        candidates = [model for model in cfg["models"] if model["tier"] == tier and model["id"] not in failed ]
+        candidates = [
+            model for model in models
+            if model["tier"] == tier and model["id"] not in failed
+            and (
+                (not (model.get("api_env") or model.get("unless_env")) or provider_model_id(model))
+                if simulated else provider_available(model)
+            )
+        ]
         
         if candidates:
             return min(candidates, key=lambda model: model.get("price", cfg["default_price_per_1m_input"],),)
@@ -37,10 +46,9 @@ def estimate_cost(model: dict, input_tokens: int) -> float:
 
 
 def _fallback(state):
-    cfg = settings.get("routing")
-    model = _models()[cfg["default_model"]]
-    return {"model_id": model["id"], "model_tier": model["tier"],
-            "cost_estimate": estimate_cost(model, state.get("model_input_tokens", 0))}
+    # Never lower the tier or retry an excluded model when routing fails.
+    return {"model_id": "", "model_tier": None, "cost_estimate": 0.0}
+
 
 def minimum_tier_for_intent(intent: str) -> str:
     cfg = settings.get("routing")
@@ -58,8 +66,66 @@ def minimum_tier_for_risk(risk_score: float) -> str:
     
     return max(qualifying_tiers, key=tiers.index)
 
+
+def local_candidates(state, inventory):
+    """Apply the demo profile to the same intent and risk floors used for hosted routing."""
+    cfg = settings.get("generation")["local_demo"]
+    tiers = settings.get("routing")["tier_order"]
+    intent_tier = minimum_tier_for_intent(state.get("intent", "unknown"))
+    risk_tier = minimum_tier_for_risk(state.get("risk_score", 0))
+    tokens = state.get("original_tokens", 0)
+    detailed = tokens >= cfg["detailed_prompt_tokens"]
+    minimum = max(intent_tier, risk_tier, "Medium" if detailed else "Small", key=tiers.index)
+    oversized = len(state.get("prompt_for_model", "").encode()) > cfg["max_prompt_bytes"]
+    installed = inventory.get("models", {})
+    eligible, excluded = [], {}
+    for model in settings.generation_models():
+        tag = model["api"]
+        if inventory.get("error"):
+            excluded[tag] = inventory["error"]
+        elif ollama_model_tag(tag) not in installed:
+            excluded[tag] = "model is not installed"
+        elif oversized:
+            excluded[tag] = "prepared prompt exceeds the local context limit"
+        elif tiers.index(model["tier"]) < tiers.index(minimum):
+            excluded[tag] = f"below the {minimum} demo tier floor"
+        elif model["id"] in state.get("failed_models", []):
+            excluded[tag] = "generation already failed in this request"
+        else:
+            eligible.append(model)
+    eligible.sort(key=lambda model: tiers.index(model["tier"]))
+    return eligible, {
+        "minimum_tier": minimum, "intent_tier": intent_tier, "risk_tier": risk_tier,
+        "detailed_prompt": detailed, "eligible_models": [model["api"] for model in eligible],
+        "excluded_models": excluded, "profile": "local_demo",
+    }
+
+
+def _route_local(state):
+    inventory = state.get("local_inventory")
+    if inventory is None:
+        inventory = ollama_inventory()
+    eligible, metrics = local_candidates(state, inventory)
+    floor = metrics["minimum_tier"]
+    if not eligible:
+        reason = inventory.get("error") or f"No installed, untried local model can satisfy the {floor} demo tier"
+        if len(metrics["excluded_models"]) == 1 and not inventory.get("error"):
+            tag, exclusion = next(iter(metrics["excluded_models"].items()))
+            reason += f". {tag}: {exclusion}"
+        return {**_fallback(state), "decision_log": [decision("no_eligible_model", reason, **metrics)]}
+    model = eligible[0]
+    reason = (f"Intent requires {metrics['intent_tier']}; risk requires {metrics['risk_tier']}; "
+              f"{'prompt length raised the floor; ' if metrics['detailed_prompt'] else ''}"
+              f"selected {model['api']} for the {floor} demo tier.")
+    return {"model_id": model["id"], "model_tier": model["tier"], "cost_estimate": 0.0,
+            "decision_log": [decision(model["id"], reason, **metrics, selected_model=model["api"],
+                                      tier=model["tier"], input_price_per_million=0)]}
+
+
 @safe_node("route_model", fallback=_fallback)
 def route_model(state):
+    if settings.generation_local():
+        return _route_local(state)
     failed = state.get("failed_models", [])
     intent = state.get("intent", "unknown")
     
@@ -70,12 +136,23 @@ def route_model(state):
     
     risk_score = state["risk_score"]
     if not 0 <= risk_score <= 1:
-        raise ValueError("risks_score must be between 0 and 1")
+        raise ValueError("risk_score must be between 0 and 1")
     risk_tier = minimum_tier_for_risk(risk_score)
     minimum_tier = max(intent_tier, risk_tier, key=tiers.index)
     
-    model = pick_model(minimum_tier, failed)
     tokens = state.get("model_input_tokens", state.get("original_tokens", 0))
+    try:
+        model = pick_model(minimum_tier, failed)
+    except RuntimeError:
+        # pick_model raises this when every model it could use has already failed.
+        # Return an empty model_id so the graph skips generate_response.
+        reason = f"no model in tier {minimum_tier} or above can be tried"
+        return {
+            "model_id": "",
+            "model_tier": None,
+            "cost_estimate": 0.0,
+            "decision_log": [decision("no_eligible_model", reason, failed_models=failed)],
+        }
     cost = estimate_cost(model, tokens)
     reason = (
         f"intent '{intent}' requires at least {intent_tier}; " 
@@ -100,6 +177,8 @@ def route_model(state):
                 minimum_tier=minimum_tier,
                 tier=model["tier"], 
                 input_tokens=tokens,
-                cost_estimate=cost
+                cost_estimate=cost,
+                input_price_per_million=model.get("price"),
+                profile="standard",
                 )],
     }

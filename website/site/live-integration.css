@@ -1,0 +1,33 @@
+.live-gateway {
+  width: min(1160px, calc(100% - 2 * clamp(16px, 3vw, 40px)));
+  margin-top: 24px;
+}
+
+.live-gateway .prompt-in { min-height: 100px; }
+.live-gateway .btn:disabled { opacity: 0.65; cursor: wait; }
+.live-error { color: var(--warn); font-size: 13px; }
+.audit-metrics { font-size: 12px; color: var(--muted); }
+.audit-metrics pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.timeline li.st-low .tl-dot { border-color: var(--warn); color: var(--warn); }
+.timeline li.st-high .tl-dot { border-color: var(--caution); color: var(--caution); }
+.timeline li.cur.done .tl-dot { color: var(--bg); }
+.timeline li.st-wait:has(.tl-status) .tl-dot { border-color: var(--line-2); color: var(--muted); }
+.tl-status { font: 500 11px/1.2 var(--mono); color: inherit; }
+.timeline .st-low .tl-status { color: var(--warn); }
+.timeline .st-high .tl-status { color: var(--caution); }
+@media (max-width: 820px) {
+  .timeline li.cur:has(.tl-status) .tl-label { top: calc(100% + 6px); }
+}
+
+
+#view { scroll-margin-top: 145px; }
+#view .stat-val, #view .row-sub { overflow-wrap: anywhere; }
+#view .stat-val { font-size: clamp(21px, 2.6vw, 30px); }
+.toast.show { z-index: 20; }
+
+.model-answer { line-height: 1.55; overflow-wrap: anywhere; }
+.model-answer :is(p, ul, ol, h3, h4, h5, h6) { margin: 0.55rem 0; }
+.model-answer :is(ul, ol) { padding-left: 1.5rem; }
+.answer-table { overflow-x: auto; }
+.answer-table table { border-collapse: collapse; width: 100%; }
+.answer-table :is(th, td) { border: 1px solid #41465b; padding: 0.4rem 0.6rem; text-align: left; }
