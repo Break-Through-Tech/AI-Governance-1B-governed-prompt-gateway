@@ -26,13 +26,21 @@ def _latency(state) -> int:
 @safe_node("finalize_audit", fallback=lambda s: {"final_status": final_status(s), "latency_ms": _latency(s)})
 def finalize_audit(state):
     status = final_status(state)
-    answered_live = status == "answered" and any(
-        e["node"] == "generate_response" and e["decision"] == "ok"
-        and e["metrics"].get("simulated") is False for e in state.get("decision_log", [])
-    )
+    live_generation = next((
+        e["metrics"]
+        for e in reversed(state.get("decision_log", []))
+        if e["node"] == "generate_response" and e["decision"] == "ok"
+        and e["metrics"].get("simulated") is False
+    ), None) if status == "answered" else None
     orig, used = state.get("original_tokens"), state.get("model_input_tokens")
     tokens_saved = orig - used if orig is not None and used is not None and status != "blocked" else 0
-    total_cost = state.get("cost_estimate", 0.0) if answered_live else 0.0
+    total_cost = 0.0
+    if live_generation is not None:
+        route = next((e for e in reversed(state["decision_log"]) if e["node"] == "route_model"), {})
+        price = route.get("metrics", {}).get("input_price_per_million")
+        prompt_tokens = live_generation.get("prompt_tokens", used)
+        total_cost = (round(prompt_tokens * price / 1_000_000, 8)
+                      if price is not None and prompt_tokens is not None else None)
     latency = _latency(state)
     result = {
         "final_status": status,

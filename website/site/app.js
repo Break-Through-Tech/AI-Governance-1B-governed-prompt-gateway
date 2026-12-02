@@ -61,8 +61,47 @@
   const stats = (...cards) => `<section class="stats">${cards.join('')}</section>`;
   const rows = items => `<div class="rows">${items.join('')}</div>`;
 
+  // Escape all model text before adding only fixed Markdown markup.
+  function markdown(value) {
+    const inline = text => escape(text)
+      .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, stars, underscores) =>
+        '<strong>' + (stars ?? underscores) + '</strong>');
+    const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(cell => inline(cell.trim()));
+    const lines = value.split(/\r?\n/);
+    const blocks = [];
+    for (let i = 0; i < lines.length;) {
+      const line = lines[i++];
+      if (!line.trim()) continue;
+      const heading = /^ {0,3}(#{1,6})\s+(.+)$/.exec(line);
+      const bullet = /^\s*[-+*]\s+(.+)$/;
+      const numbered = /^\s*\d+[.)]\s+(.+)$/;
+      if (heading) {
+        const level = Math.min(heading[1].length + 2, 6);
+        blocks.push(`<h${level}>${inline(heading[2])}</h${level}>`);
+      } else if (line.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i] ?? '')) {
+        const header = cells(line).map(cell => `<th scope="col">${cell}</th>`).join('');
+        const rows = [];
+        i++;
+        while (lines[i]?.includes('|') && lines[i].trim()) {
+          rows.push('<tr>' + cells(lines[i++]).map(cell => `<td>${cell}</td>`).join('') + '</tr>');
+        }
+        blocks.push(`<div class="answer-table"><table><thead><tr>${header}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`);
+      } else if (bullet.test(line) || numbered.test(line)) {
+        const ordered = numbered.test(line);
+        const pattern = ordered ? numbered : bullet;
+        const tag = ordered ? 'ol' : 'ul';
+        const items = [`<li>${inline(pattern.exec(line)[1])}</li>`];
+        while (pattern.test(lines[i] ?? '')) items.push(`<li>${inline(pattern.exec(lines[i++])[1])}</li>`);
+        blocks.push(`<${tag}>${items.join('')}</${tag}>`);
+      } else {
+        blocks.push(`<p>${inline(line)}</p>`);
+      }
+    }
+    return `<div class="model-answer">${blocks.join('')}</div>`;
+  }
+
   function statusTone(status) {
-    if (['Completed', 'Live success', 'Cache hit'].includes(status)) return 'st-in';
+    if (['Completed', 'Live success', 'Local success', 'Cache hit'].includes(status)) return 'st-in';
     if (['Failed', 'Blocked'].includes(status)) return 'st-low';
     if (['Simulated', 'Redirected'].includes(status)) return 'st-high';
     return 'st-wait';
@@ -80,7 +119,7 @@
       if (entry.decision !== 'ok') return 'Unknown';
       if (result.generation_error || !hasResponse()) return 'Failed';
       if (entry.metrics?.simulated === true) return 'Simulated';
-      if (entry.metrics?.simulated === false) return 'Live success';
+      if (entry.metrics?.simulated === false) return result.response_source?.mode === 'local' ? 'Local success' : 'Live success';
       return 'Unknown';
     }
     return 'Completed';
@@ -114,6 +153,7 @@
     }[result.final_status] ?? nodeStatus('generate_response');
     const labels = {
       'Live success': 'Model response',
+      'Local success': 'Model response',
       Simulated: 'Simulated response',
       'Cache hit': 'Cached response',
       Blocked: 'Blocked request',
@@ -122,14 +162,24 @@
     const title = labels[status] ?? 'Gateway response';
     if (result.final_status === 'failed') {
       const attempt = latest('generate_response');
-      return panel('chat', 'Generation failed', quote(
+      const route = latest('route_model');
+      const explanation =
         (failed(attempt) ? attempt.reason : null)
-          || result.generation_error || 'The gateway returned no answer.'
-      ));
+          || (route?.decision === 'no_eligible_model' ? route.reason : null)
+          || result.generation_error || 'The gateway returned no answer.';
+      return panel('chat', 'Generation failed', (hasResponse() ? quote(result.response) : '') + quote(explanation));
     }
+    const source = result.response_source;
+    const provenance = source?.provider
+      ? `<p class="hint">${escape(source.mode === 'local' ? 'Local' : 'Hosted')} · ${escape(source.provider)} · ${escape(source.model)}</p>` : '';
+    const finish = latest('generate_response')?.metrics?.finish_reason;
+    const truncation = ['MAX_TOKENS', 'length'].includes(finish)
+      ? '<p class="hint">The model reached its output token limit.</p>' : '';
     const note = status === 'Simulated' ? '<p class="hint">Simulation placeholder. No provider call was made.</p>'
       : status === 'Cache hit' ? '<p class="hint">Returned from the cache. Generation was skipped.</p>' : '';
-    return panel('chat', title, note + quote(hasResponse() ? result.response : 'The gateway returned no response text.'));
+    return panel('chat', title, note + provenance + truncation
+      + (hasResponse() && source?.provider ? markdown(result.response)
+        : quote(hasResponse() ? result.response : 'The gateway returned no response text.')));
   }
 
   function overview() {
@@ -141,7 +191,9 @@
     ];
     const d = result;
     const price = latest('route_model')?.metrics?.input_price_per_million;
-    const savings = generationMode() === 'Live success' && Number.isFinite(price)
+    const completion = ['Live success', 'Local success'].includes(generationMode()) ? latest('generate_response') : null;
+    const usage = completion?.metrics;
+    const savings = generationMode() === 'Live success' && d.response_source?.mode !== 'local' && Number.isFinite(price)
       && Number.isFinite(d.original_tokens) && Number.isFinite(d.model_input_tokens)
       ? (d.original_tokens - d.model_input_tokens) * price / 1_000_000 : null;
     return responsePanel() + stats(
@@ -150,7 +202,14 @@
       stat('Optimized tokens', number(d.optimized_tokens)),
       stat('Prepared prompt tokens', number(d.model_input_tokens)),
       stat('Prepared prompt reduction', reduction(d.original_tokens, d.model_input_tokens)),
-      stat('Estimated input savings', money(savings), 'Per request at the selected model’s input rate')
+      stat('Estimated input savings', money(savings), 'Based on gateway counts and the configured input rate'),
+      ...(usage ? [
+        stat('Provider prompt tokens', number(usage.prompt_tokens)),
+        stat('Provider completion tokens', number(usage.completion_tokens)),
+        stat('Provider total tokens', number(usage.total_tokens)),
+        stat('Generation latency', Number.isFinite(completion.duration_ms) ? number(completion.duration_ms) + ' ms' : 'N/A'),
+        stat('Provider attempts', number(usage.provider_attempts))
+      ] : [])
     ) + `<div class="cols">${panel('chat', 'Submitted prompt', quote(d.original_prompt)
       + rows([row('Intent', d.intent ? `${d.intent} · confidence ${number(d.intent_confidence)}` : 'N/A')]))}
       ${panel('route', 'Stage status', rows(stages.map(([label, node]) => row(label, '', nodeStatus(node)))))}</div>`;
@@ -225,9 +284,23 @@
     if (!route) return responsePanel()
       + empty(d.cache_hit ? 'Routing and generation were skipped on a cache hit.' : 'Routing was skipped for this execution.');
     const attempts = d.decision_log.filter(e => ['route_model', 'generate_response'].includes(e.node));
-    return responsePanel() + stats(stat('Selected model', d.model_id || 'N/A'), stat('Model tier', d.model_tier ?? 'N/A'),
-      stat('Estimated input cost', money(d.model_id ? d.cost_estimate : null)), stat('Generation', generationMode()))
-      + panel('route', 'Routing rationale', quote(route.reason))
+    const generated = ['Live success', 'Local success'].includes(generationMode()) ? latest('generate_response')?.metrics : null;
+    const price = route.metrics?.input_price_per_million;
+    const cost = generated ? d.total_cost : Number.isFinite(price) ? d.cost_estimate : null;
+    return responsePanel() + stats(stat('Selected model', route.metrics?.selected_model ?? (d.model_id || 'N/A')), stat('Model tier', d.model_tier ?? 'N/A'),
+      stat(d.response_source?.mode === 'local' ? 'Hosted API charge' : 'Estimated input cost',
+        money(d.model_id ? cost : null)), stat('Generation', generationMode()),
+      ...(generated?.provider_model ? [stat('Responding model', generated.provider_model, generated.provider)] : []))
+      + panel('route', 'Routing rationale', quote(route.reason)
+        + (d.failed_models?.length ? rows([row('Fallback', d.failed_models.map(id => {
+          const failure = attempts.find(attempt => attempt.node === 'route_model' && attempt.decision === id);
+          return failure?.metrics?.selected_model ?? id;
+        }).join(', ') + ' failed')]) : '')
+        + (route.metrics?.eligible_models ? rows([
+          row('Required demo tier', route.metrics.minimum_tier),
+          row('Eligible models', route.metrics.eligible_models.join(', ') || 'None'),
+          ...Object.entries(route.metrics.excluded_models ?? {}).map(([model, why]) => row(model, why, 'Excluded'))
+        ]) : ''))
       + panel('term', 'Routing and generation attempts', auditRows(attempts));
   }
 

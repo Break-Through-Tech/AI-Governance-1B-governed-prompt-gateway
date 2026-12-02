@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.governance
 .venv/
 *.bak
 venv/

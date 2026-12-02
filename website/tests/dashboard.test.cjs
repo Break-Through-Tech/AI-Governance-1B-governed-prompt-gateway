@@ -45,10 +45,14 @@ for (const simulated of [true, false]) {
   test(simulated ? 'simulated answer uses simulation status' : 'live answer uses provider status after fallback', () => {
     const response = simulated ? '[Simulated response from gpt-oss-120b]' : 'Provider answer <with text>';
     const attempts = simulated ? [] : [entry('generate_response', 'error', { simulated: true })];
+    const usage = simulated ? {} : {
+      provider_model: 'openai/gpt-oss-120b', provider: 'Groq', prompt_tokens: 21,
+      completion_tokens: 8, total_tokens: 29, provider_attempts: 1
+    };
     const ui = dashboard({
       final_status: 'answered', risk_label: 'safe', original_tokens: 14, optimized_tokens: 13, model_input_tokens: 13,
       model_id: 'gpt-oss-120b', response, fidelity_passed: true,
-      decision_log: [...routed, ...attempts, entry('generate_response', 'ok', { simulated }), audit('answered')]
+      decision_log: [...routed, ...attempts, entry('generate_response', 'ok', { simulated, ...usage }), audit('answered')]
     });
     const status = simulated ? 'Simulated' : 'Live success';
     ui.indicator('overview', status, !simulated);
@@ -59,6 +63,8 @@ for (const simulated of [true, false]) {
       assert.ok(html.includes(response.replace('<', '&lt;').replace('>', '&gt;')));
       assert.equal(html.includes('No provider call was made'), simulated);
     }
+    assert.equal(ui.stage('overview').includes('Provider completion tokens'), !simulated);
+    assert.equal(ui.stage('routing').includes('openai/gpt-oss-120b'), !simulated);
     assert.match(ui.stage('overview'), new RegExp(`>Generation</span>\\s*</div>\\s*<span class="pill [^"]+">${status}<`));
   });
 }
@@ -92,6 +98,30 @@ test('a cache hit shows cached text while routing and generation are skipped', (
     assert.ok(html.includes('Cached response') && html.includes('Cached answer text'));
     assert.ok(html.includes('Generation was skipped'));
   }
+});
+
+test('local answers and cached local answers show model provenance and per-run metrics', () => {
+  const response_source = { mode: 'local', provider: 'Ollama', model: 'gemma3:1b' };
+  const generated = entry('generate_response', 'ok', {
+    simulated: false, provider: 'Ollama', provider_model: 'gemma3:1b',
+    prompt_tokens: 25, completion_tokens: 18, total_tokens: 43, provider_attempts: 1
+  });
+  const local = dashboard({
+    final_status: 'answered', risk_label: 'safe', response_source, total_cost: 0,
+    model_id: 'ollama-local', response: 'Local model answer',
+    decision_log: [...routed, generated, audit('answered')]
+  });
+  assert.match(local.stage('overview'), /Local · Ollama · gemma3:1b/);
+  assert.match(local.stage('overview'), /Generation latency/);
+  assert.match(local.stage('overview'), /Provider completion tokens/);
+  assert.match(local.stage('routing'), /Hosted API charge/);
+  const cached = dashboard({
+    final_status: 'cached', risk_label: 'safe', cache_hit: true, response_source,
+    response: 'Local model answer',
+    decision_log: [...prepared, entry('cache_lookup', 'hit'), audit('cached')]
+  });
+  assert.match(cached.stage('overview'), /Local · Ollama · gemma3:1b/);
+  assert.doesNotMatch(cached.stage('overview'), /Provider completion tokens/);
 });
 
 test('failed generation shows its audit error and no successful routing checkmark', () => {
@@ -214,4 +244,22 @@ test('submissions replace the prior run and reject malformed results without ren
   assert.equal(element('#live-error').hidden, true);
   assert.deepEqual(events, ['running', 'complete', 'running', 'failed', 'running', 'failed', 'running', 'complete']);
   assert.deepEqual(calls[0], ['/gateway/run', firstPrompt]);
+});
+
+test('model Markdown renders fixed tags and escapes executable markup', () => {
+  const response = '## Summary\n**Coverage**\n- One\n- Two\n\n1. First\n2. Second\n\n| Term | Meaning |\n| --- | --- |\n| Premium | Payment |\n\n<img src=x onerror=alert(1)> [click](javascript:alert(2))';
+  const ui = dashboard({
+    final_status: 'answered', risk_label: 'safe', response,
+    response_source: { mode: 'local', provider: 'Ollama', model: 'gemma3:4b' },
+    decision_log: [...routed, entry('generate_response', 'ok', { simulated: false }), audit('answered')]
+  });
+  const html = ui.stage('overview');
+  assert.match(html, /<h4>Summary<\/h4>/);
+  assert.match(html, /<strong>Coverage<\/strong>/);
+  assert.match(html, /<ul><li>One<\/li><li>Two<\/li><\/ul>/);
+  assert.match(html, /<ol><li>First<\/li><li>Second<\/li><\/ol>/);
+  assert.match(html, /<table>.*<td>Premium<\/td>/);
+  assert.match(html, /&lt;img/);
+  assert.doesNotMatch(html, /<img|<a\b/);
+  ui.indicator('overview', 'Local success', true);
 });

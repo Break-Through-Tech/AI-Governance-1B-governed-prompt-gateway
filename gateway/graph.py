@@ -78,8 +78,10 @@ def run(prompt: str, query_id: str | None = None) -> dict:
 
 def _print_summary(result: dict):
     print(f"\n{result['query_id']}  →  {result['final_status'].upper()}")
+    cost = result.get("total_cost")
+    cost_text = f"${cost:.6f}" if cost is not None else "N/A"
     print(f"tokens: {result.get('original_tokens')} original, {result.get('model_input_tokens', '-')} sent to model, "
-          f"{result.get('tokens_saved', 0)} saved  ·  cost ${result.get('total_cost', 0):.6f}  ·  "
+          f"{result.get('tokens_saved', 0)} saved  ·  estimated input cost {cost_text}  ·  "
           f"{result.get('latency_ms')} ms\n")
     for i, e in enumerate(result["decision_log"], 1):
         print(f"{i:>2}. {e['node']:<18} {e['decision']:<28} {e['reason']}")

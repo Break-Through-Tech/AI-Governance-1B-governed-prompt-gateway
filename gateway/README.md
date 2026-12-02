@@ -67,9 +67,9 @@ prompt continues to the cache. See §6.)
 | 3 | `handle_unsafe` | Risk screening | `risk_label`, `risk_categories` | `response`, `final_status` | Juee / Daniel |
 | 4 | `optimize_prompt` | Token optimizer | `original_prompt`, `optimizer_mode` | `optimized_prompt`, `optimized_tokens`, `techniques_applied`, `optimization_attempts` | **Riya Zingade** |
 | 5 | `verify_fidelity` | Token optimizer | `original_prompt`, `optimized_prompt` | `fidelity_score`, `fidelity_passed`, `fidelity_checks`, `optimizer_mode`, `prompt_for_model`, `model_input_tokens` | **Riya Zingade** |
-| 6 | `cache_lookup` | Semantic cache | `prompt_for_model` | `cache_hit`, `cache_similarity`, `response` (on hit) | Vanessa (wraps `toxicity-detection-api/cache.py`) |
+| 6 | `cache_lookup` | Semantic cache | `prompt_for_model` | `cache_hit`, `cache_similarity`, `response`, `response_source` (on hit), `local_inventory` (local mode) | Vanessa (wraps `toxicity-detection-api/cache.py`) |
 | 7 | `route_model` | Model routing | `intent`, `risk_score`, `model_input_tokens`, `failed_models` | `model_id`, `model_tier`, `cost_estimate` | Naivy |
-| 8 | `generate_response` | Overview | `prompt_for_model`, `model_id` | `response`, `output_tokens`, `generation_error`, `failed_models` | _TBD_ |
+| 8 | `generate_response` | Overview | `prompt_for_model`, `model_id` | `response`, `response_source`, `output_tokens`, `generation_error`, `failed_models` | _TBD_ |
 | 9 | `cache_store` | Semantic cache | `prompt_for_model`, `response` | _(writes to the cache store, not state)_ | Vanessa |
 | 10 | `finalize_audit` | Audit log | everything | `final_status`, `total_cost`, `tokens_saved`, `latency_ms`, `response` (only when `failed`) | _TBD_ (integration owner) |
 
@@ -110,8 +110,9 @@ related pipeline steps, not tied to one person.
   Takes the higher of the intent-required and risk-required tiers. Mapping and
   risk thresholds are proposed defaults awaiting team evaluation, node 2 handles
   blocking and redirection 
-- **`generate_response`**: calls the provider (Groq / OpenRouter / Google AI Studio), or returns a simulated
-  response when `generation.simulate: true` or `GATEWAY_SIMULATE_GENERATION=1`.
+- **`generate_response`**: calls Groq, OpenRouter, or Google AI Studio in hosted mode and Ollama in local mode. The audit records
+  the requested provider model, attempts, and token counts when the provider reports them. The launcher
+  supports `--local`, `--live`, and `--simulate`. See [the demo setup](../RUN_DEMO.md) for model selection and credentials.
 - **`finalize_audit`**: always the last node, no matter which path the query took. It computes the totals
   the dashboard shows and closes the decision log.
 
@@ -165,13 +166,14 @@ class GatewayState(TypedDict, total=False):
 
     # 8. generate_response
     response: str
+    response_source: dict                # original generation mode, provider, and model on cache hits too
     output_tokens: int
     generation_error: str | None
 
     # 10. finalize_audit
     final_status: Literal["answered", "cached", "blocked", "redirected", "failed"]
     tokens_saved: int
-    total_cost: float
+    total_cost: float | None             # estimated successful input cost, absent pricing gives None
     latency_ms: int
 
     # every node (append-only)

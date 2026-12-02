@@ -9,7 +9,7 @@ intent:                       # owner: TBD
   finetuned_max_length: 64    # max tokens per question
   min_confidence: 0.825
 
-risk:                         # owner: Juee / Daniel
+risk:                         # owner: Daniel
   backend: model              # model (real classifier) | stub (phrase match; tests use this)
   block_threshold: 0.80       # risk_score >= this  -> unsafe (blocked)
   redirect_threshold: 0.50    # risk_score >= this  -> redirect (human handoff)
@@ -91,6 +91,7 @@ routing:                      # owner: Naivy
     - {id: gemma-4-26b,            tier: Medium, provider: OpenRouter,       api: "google/gemma-4-26b-a4b-it:free"}
     - {id: qwen3.8-27b,            tier: Medium, provider: Groq,             api: qwen/qwen3.8-27b, price: 0.80, price_out: 4.00}
     - {id: nemotron-3.5-lightning, tier: Medium, provider: OpenRouter,       api: "nvidia/nemotron-3.5-lightning:free"}
+    - {id: gemma-4-31b,           tier: Medium, provider: Google AI Studio, api: gemma-4-31b-it, unless_env: GEMINI_MODEL}
     - {id: gpt-oss-120b,           tier: Large,  provider: Groq,             api: openai/gpt-oss-120b, price: 0.15, price_out: 0.60}
     - {id: nemotron-3-super,       tier: Large,  provider: OpenRouter,       api: "nvidia/nemotron-3-super-120b-a12b:free"}
     # Eligible at every intent/risk floor when Gemini is the only configured provider.
@@ -106,6 +107,12 @@ routing:                      # owner: Naivy
 generation:                   # owner: TBD
   simulate: true              # true = no API calls; returns a placeholder response
   simulate_fail_models: []    # model ids that fail on purpose (to test the fallback path)
+  local_demo:
+    detailed_prompt_tokens: 80
+    max_prompt_bytes: 3200
+    models:
+      - {id: ollama-local, tier: Small, provider: Ollama, api: "gemma3:1b", price: 0}
+      - {id: ollama-gemma3-4b, tier: Medium, provider: Ollama, api: "gemma3:4b", price: 0}
 
 audit:                        # owner: TBD (integration)
   messages:

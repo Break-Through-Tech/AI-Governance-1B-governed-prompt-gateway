@@ -24,3 +24,10 @@
 #view .stat-val, #view .row-sub { overflow-wrap: anywhere; }
 #view .stat-val { font-size: clamp(21px, 2.6vw, 30px); }
 .toast.show { z-index: 20; }
+
+.model-answer { line-height: 1.55; overflow-wrap: anywhere; }
+.model-answer :is(p, ul, ol, h3, h4, h5, h6) { margin: 0.55rem 0; }
+.model-answer :is(ul, ol) { padding-left: 1.5rem; }
+.answer-table { overflow-x: auto; }
+.answer-table table { border-collapse: collapse; width: 100%; }
+.answer-table :is(th, td) { border: 1px solid #41465b; padding: 0.4rem 0.6rem; text-align: left; }

@@ -44,7 +44,24 @@ def override(values: dict):
 
 def generation_simulated() -> bool:
     """Allow a credential-free demo without switching the screening models."""
+    if generation_local():
+        return False
     mode = os.getenv("GATEWAY_SIMULATE_GENERATION")
     if mode in ("0", "1"):
         return mode == "1"
     return get("generation")["simulate"]
+
+
+def generation_local() -> bool:
+    return os.getenv("GATEWAY_LOCAL_GENERATION") == "1"
+
+
+def generation_models() -> list[dict]:
+    if generation_local():
+        models = get("generation")["local_demo"]["models"]
+        override = os.getenv("OLLAMA_MODEL", "").strip()
+        if override:
+            configured = next((model for model in models if model["api"] == override), models[0])
+            return [{**configured, "api": override}]
+        return models
+    return get("routing")["models"]

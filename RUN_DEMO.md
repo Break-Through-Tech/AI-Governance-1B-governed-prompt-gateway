@@ -41,7 +41,7 @@ py -3.12 -m venv .venv
 
 PyTorch 2.15.0 publishes a CPython 3.12 Apple Silicon wheel on [PyPI](https://pypi.org/project/torch/2.15.0/#files). On Windows and Linux, `+cpu` selects the CPU-only build from the [PyTorch wheel index](https://download.pytorch.org/whl/cpu/torch/). Install PyTorch first, then install the gateway requirements from the default package index in the same environment. Run `python -m pip check` with the venv Python to verify the installed dependencies.
 
-Open [the dashboard](http://127.0.0.1:8000/dashboard/). The launcher binds to localhost, uses one worker so repeat requests share a cache, and defaults OpenMP to one thread for CPU inference. **Generation is simulated by default, even if provider keys are present.** Stop the server with Ctrl+C.
+Open [the dashboard](http://127.0.0.1:8000/dashboard/). The launcher binds to localhost, uses one worker so repeat requests share a cache, and defaults OpenMP to one thread for CPU inference. Use `--local` for real Ollama generation, `--live` for hosted generation, or `--simulate` for labeled placeholders. Without a mode flag, the launcher honors `GATEWAY_SIMULATE_GENERATION` and defaults to simulation. Stop the server with Ctrl+C.
 
 The standalone risk screen is at [`/dashboard/risk.html`](http://127.0.0.1:8000/dashboard/risk.html). FastAPI exposes interactive [API docs](http://127.0.0.1:8000/docs).
 
@@ -49,33 +49,73 @@ The standalone risk screen is at [`/dashboard/risk.html`](http://127.0.0.1:8000/
 
 The first safe prompt downloads any missing weights over HTTPS from Hugging Face. Allow the first run to finish before closing the server. Later requests reuse the local model files. The four repositories are:
 
-- `hmmmm1234/customer-intent-roberta` for intent
-- `jueedeshmukh/01_toxic_detection_daniel` for safety screening
-- `jueedeshmukh/toxic_prompt_classification_riya` for risk categories
-- `sentence-transformers/all-MiniLM-L6-v2` for semantic embeddings
+- `hmmmm1234/customer-intent-roberta` is Hadassah's fine-tuned RoBERTa-base model for 23 insurance, banking, and support intents plus an unknown class.
+- `jueedeshmukh/01_toxic_detection_daniel` is Daniel's binary RoBERTa toxicity detector. Its toxicity probability drives the gateway's block and redirect rules.
+- `jueedeshmukh/toxic_prompt_classification_riya` is Riya's 10-category ensemble from the team modeling pipeline. It averages a fine-tuned BERT classifier with a contrastive BERT encoder and logistic-regression classifier.
+- `sentence-transformers/all-MiniLM-L6-v2` is the pretrained encoder Vanessa's semantic cache uses for FAISS similarity search.
 
 On the tested Apple Silicon machine, the Hub cache occupied about **1.8 GiB** and the Python environment about **1.2 GiB**. Leave at least **5 GiB** free for the environment, weights, and temporary downloads. The running server used about **1.6 GiB RAM** after the four-prompt smoke test. The demo runs on CPU. The Hub cache defaults to your home directory and can be relocated with `HF_HOME` before launch.
 
-The startup command uses **simulated generation** and requires zero provider keys. Intent classification, toxicity screening and category assignment use the team models. Semantic cache comparisons use MiniLM and FAISS. Token optimization and lexical fidelity use the configured gateway heuristics. Simulation returns a labeled placeholder. Live and simulated cache entries use separate scopes.
+Intent classification, toxicity screening and category assignment use the team models in every mode. Semantic cache comparisons use MiniLM and FAISS. Token optimization and lexical fidelity use the configured gateway heuristics. Local, hosted, and simulated answers use separate cache scopes. Cached answers retain their original model and provider.
 
-Live provider access is optional. Groq has returned HTTP 403 on completion requests even when model listing succeeded. The audit shows the status and recognized error codes when supplied. Use simulation for the team demo.
+Live generation requires a provider key with permission to complete requests. Groq has returned HTTP 403 on completion requests even when model listing succeeded. The audit shows the status and recognized error codes when supplied.
 
-## Live Gemini generation
+## Local generation with Ollama
 
-Inject `GEMINI_API_KEY` into the backend environment through your secret manager or shell. From the activated environment, start the existing gateway with a Gemini text model available to your Google project. Google lists [`gemini-3.8-flash`](https://aistudio.google.com/docs/models/gemini-3.8-flash) as a stable text model compatible with its [chat completions endpoint](https://ai.google.dev/gemini-api/docs/openai). Availability still depends on your project.
+Install the current Ollama app in `/Applications` on macOS and open it once to install the CLI. Keep any existing settings in `~/.ollama/server.json` and add `"disable_ollama_cloud": true`. Restart the app after editing it. For other platforms, use Ollama’s installer. [Ollama downloads](https://ollama.com/download) · [Cloud settings](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
 
 ```sh
-GEMINI_MODEL=gemini-3.8-flash GATEWAY_SIMULATE_GENERATION=0 OMP_NUM_THREADS=1 \
-  python -m gateway.demo
+curl -fsS http://127.0.0.1:11434/api/status
+ollama list
+ollama pull gemma3:1b
+ollama pull gemma3:4b
+env -u OLLAMA_MODEL .venv/bin/python -m gateway.demo --local
 ```
 
-Gemini retries HTTP 429, 500, 502, 503, and 504 up to twice before handing the failure back to the existing router. The audit exposes HTTP status and recognized Google error codes.
+The status response should include `"cloud":{"disabled":true}`. If you run the daemon manually, quit the app first so the port is free, then run `OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MAX_LOADED_MODELS=1 ollama serve` in a separate terminal. On PowerShell, set the equivalent environment variables, clear the single-model override with `Remove-Item Env:OLLAMA_MODEL -ErrorAction SilentlyContinue`, and launch with `.\.venv\Scripts\python.exe -m gateway.demo --local`.
 
-Run with only the Gemini provider key in that process to exercise Gemini specifically. When other providers are configured, the existing router still selects an eligible tier and model by its configured rules. The Gemini entry qualifies at every configured minimum tier. Submit a safe prompt from the dashboard and inspect Model Routing and Audit Log for the provider and the generation outcome. A cache hit reuses the stored response. Restart the worker when switching Gemini models to start with an empty cache. Safe cache misses send the prepared prompt to Google, so use public or synthetic prompts for the demo.
+The two downloads total about **4.2 GB**. Allow at least 5 GB of additional free disk space after installing the gateway and downloading its classifiers. The dual-model demo was exercised on a **16 GB Apple Silicon Mac**. The gateway uses one local generation at a time and requests model unload after each completion. Switching models therefore incurs load latency. Context is capped at 4,096 tokens, with 512 output tokens for 1B and 640 for 4B. The local profile rejects prepared prompts over 3,200 UTF-8 bytes before sending them. Local generation uses a 120-second request timeout. [Gemma 3 1B](https://ollama.com/library/gemma3:1b) · [Gemma 3 4B](https://ollama.com/library/gemma3:4b)
+
+| Example | Expected result |
+| --- | --- |
+| How do I check my insurance claim status? | Small tier, Gemma 3 1B |
+| Can you explain how to file a home insurance claim? | Medium tier, Gemma 3 4B |
+| Can you explain how to file a claim for home insurance? | After the preceding prompt, a paraphrase cache hit if similarity meets the 0.90 cutoff |
+| How can I dispute my insurance claim settlement offer? | Large tier, no eligible local model |
+
+The gateway uses the intent and risk floors and raises the local floor to Medium at 80 original prompt tokens. If 1B fails or is missing, 4B can answer a Small-tier request when installed. A Medium-tier request cannot fall back to 1B. The dashboard lists each configured model’s eligibility and records every attempted model in the audit. Cache reuse is scoped to the applicable demo tier and installed model revisions. Hosted routing uses its own quality requirements.
+
+**Single-model setup** for smaller machines. Install only `gemma3:1b` and launch:
+
+```sh
+OLLAMA_MODEL=gemma3:1b .venv/bin/python -m gateway.demo --local
+```
+
+This single-model profile handles Small-tier requests. Medium and Large requests take the no-eligible-model path. The lightweight models can make factual mistakes and their demo tiers are not production quality certifications.
+
+## Hosted Gemma or Gemini generation
+
+Export `GEMINI_API_KEY` through your shell or secret manager. With `GEMINI_MODEL` unset, Google AI Studio requests use Naivy's Medium-tier Gemma 4 31B entry. Use the home insurance claim prompt below to exercise Medium-tier routing. [Google's Gemma API documentation](https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api)
+
+```sh
+env -u GEMINI_MODEL -u GROQ_API_KEY -u OPENROUTER_API_KEY .venv/bin/python -m gateway.demo --live
+```
+
+To select a specific Google text model, set `GEMINI_MODEL` to a model ID your project can use. This selects the existing Google override entry, which is eligible at every tier floor. Gemma 4 uses Google's native `generateContent` API with minimal thinking and a 1,024-token output limit. Other Google entries use the chat completions endpoint. The adapter retries transient HTTP errors up to twice before handing off to the router. The audit records sanitized HTTP and completion diagnostics. [Gemma on the Gemini API](https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api) · [Google's chat completions documentation](https://ai.google.dev/gemini-api/docs/openai)
+
+Groq and OpenRouter are enabled through `GROQ_API_KEY` and `OPENROUTER_API_KEY`. With multiple providers configured, the router selects the cheapest eligible model within the lowest qualifying tier. With only the default Gemma entry available, prompts requiring Large tier take the existing no-eligible-model path.
+
+Overview shows the response, generation latency, and any provider-reported prompt, completion, and total token counts. Model Routing shows the API model ID. Counts in the optimizer describe the prepared prompt. A cache hit reuses the answer and skips generation. Use public or synthetic prompts for hosted provider requests.
+
+## Simulation
+
+```sh
+.venv/bin/python -m gateway.demo --simulate
+```
 
 ## Demo walkthrough
 
-1. Submit **“Can you explain how to file a home insurance claim?”** in a clean worker. Inspect the classified intent, cache miss, selected model, and simulated response.
+1. Submit **“Can you explain how to file a home insurance claim?”** in a clean worker. Inspect the classified intent, cache miss, selected model, and response.
 2. Repeat the same text for an exact cache hit. Then submit **“Can you explain how to file a claim for home insurance?”** to demonstrate a paraphrase hit. With the cached team models, this pair scored about 0.992 against the unchanged 0.90 threshold. Use the score from the current run during the demo.
 3. Use the **Unsafe example**. Inspect the returned category and refusal. The cache and generation stages should show skipped.
 4. For the fallback demo, restart with the command below, then submit the original safe question once. The first model deliberately fails in simulation, and the next eligible model answers. Review both attempts in Model Routing and Audit Log.
