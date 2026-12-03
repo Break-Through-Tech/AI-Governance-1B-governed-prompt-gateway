@@ -7,10 +7,12 @@
 """
 import argparse
 import json
+import threading
 import time
 import uuid
 from functools import lru_cache
 
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from gateway import routers
@@ -37,7 +39,7 @@ SAMPLE_PROMPT = "\n".join([
 ])
 
 
-def build_graph():
+def build_graph(checkpointer=None, interrupt_before=None):
     g = StateGraph(GatewayState)
     for name, node in NODES.items():
         g.add_node(name, node)
@@ -50,7 +52,8 @@ def build_graph():
     g.add_edge("optimize_prompt", "verify_fidelity")
     g.add_conditional_edges("verify_fidelity", routers.after_fidelity,
                             {"pass": "cache_lookup", "fail, retry left": "optimize_prompt",
-                             "fail, no retries": "cache_lookup"})
+                             "fail, no retries": "cache_lookup",
+                             "fail, awaiting review": "finalize_audit"})
     g.add_conditional_edges("cache_lookup", routers.after_cache,
                             {"hit": "finalize_audit", "miss": "route_model"})
     g.add_conditional_edges("route_model", routers.after_route,
@@ -60,7 +63,7 @@ def build_graph():
                              "error, no fallback": "finalize_audit"})
     g.add_edge("cache_store", "finalize_audit")
     g.add_edge("finalize_audit", END)
-    return g.compile()
+    return g.compile(checkpointer=checkpointer, interrupt_before=interrupt_before)
 
 
 @lru_cache(maxsize=1)
@@ -68,12 +71,139 @@ def get_app():
     return build_graph()
 
 
-def run(prompt: str, query_id: str | None = None) -> dict:
-    """Send one prompt through the gateway and return the final GatewayState."""
+def run(prompt: str, query_id: str | None = None, *, review_fidelity: bool = False,
+        fidelity_choice: str | None = None) -> dict:
+    """Send one prompt through the gateway and return the final GatewayState.
+
+    review_fidelity: if the fidelity check fails with no retries left, stop with
+        final_status "needs_review" instead of falling back to the original prompt.
+    fidelity_choice: "optimized" or "original", the user's answer to that review.
+    """
+    if fidelity_choice not in (None, "optimized", "original"):
+        raise ValueError(f"fidelity_choice must be 'optimized' or 'original', not {fidelity_choice!r}")
     state = {"query_id": query_id or f"Q-{uuid.uuid4().hex[:8]}",
              "original_prompt": prompt,
-             "started_at": time.perf_counter()}
+             "started_at": time.perf_counter(),
+             "fidelity_review": review_fidelity,
+             "fidelity_choice": fidelity_choice}
     return get_app().invoke(state)
+
+
+# ---------- step-by-step runs (the dashboard's Next button) ----------
+# The same graph, paused before every node. Each step runs the nodes of one dashboard page,
+# then waits. State lives in memory on this server until the run finishes.
+PAGE_OF_NODE = {
+    "classify_intent": "overview",
+    "screen_risk": "risk", "handle_unsafe": "risk",
+    "optimize_prompt": "optimizer", "verify_fidelity": "optimizer",
+    "cache_lookup": "cache",
+    "route_model": "routing", "generate_response": "routing", "cache_store": "routing",
+    "finalize_audit": "audit",
+}
+STEP_RUN_TTL_SECONDS = 3600          # unfinished runs older than this are discarded
+_step_lock = threading.Lock()
+_step_runs: dict[str, float] = {}    # run_id -> when it started
+
+
+@lru_cache(maxsize=1)
+def get_stepper():
+    return build_graph(checkpointer=InMemorySaver(), interrupt_before=list(NODES))
+
+
+def _step_config(run_id: str) -> dict:
+    return {"configurable": {"thread_id": run_id}}
+
+
+def _step_result(run_id: str, page: str) -> dict:
+    app = get_stepper()
+    snapshot = app.get_state(_step_config(run_id))
+    pending = snapshot.next[0] if snapshot.next else None
+    result = {"run_id": run_id, "page": page, "next_page": PAGE_OF_NODE.get(pending),
+              "done": pending is None, "state": dict(snapshot.values)}
+    if pending is None:
+        _forget_step_run(run_id)
+    return result
+
+
+def _forget_step_run(run_id: str):
+    _step_runs.pop(run_id, None)
+    get_stepper().checkpointer.delete_thread(run_id)
+
+
+def _run_page(run_id: str, to_end: bool = False) -> dict:
+    """Run every node of the next page, then pause before the first node of the page after it.
+
+    to_end: keep going page after page until the run finishes or stops for a fidelity review.
+    """
+    if run_id not in _step_runs:      # checked first: get_state on an unknown id would store an empty run
+        raise LookupError(f"no unfinished step-by-step run {run_id!r}")
+    app, config = get_stepper(), _step_config(run_id)
+    snapshot = app.get_state(config)
+    page = PAGE_OF_NODE[snapshot.next[0]]
+    while True:
+        app.invoke(None, config)               # runs exactly one node
+        snapshot = app.get_state(config)
+        if not snapshot.next:
+            return _step_result(run_id, page)
+        if PAGE_OF_NODE[snapshot.next[0]] != page:
+            if not to_end or snapshot.values.get("awaiting_fidelity_review"):
+                return _step_result(run_id, page)
+            page = PAGE_OF_NODE[snapshot.next[0]]
+
+
+def start_steps(prompt: str, query_id: str | None = None, *, review_fidelity: bool = True,
+                to_end: bool = False) -> dict:
+    """Start a step-by-step run and run its first page (intent classification), or all of it with to_end.
+
+    Returns {"run_id", "page", "next_page", "done", "state"}; call next_step(run_id) for each later page.
+    """
+    with _step_lock:
+        now = time.time()
+        for old in [r for r, started in _step_runs.items() if now - started > STEP_RUN_TTL_SECONDS]:
+            _forget_step_run(old)
+        run_id = uuid.uuid4().hex
+        state = {"query_id": query_id or f"Q-{uuid.uuid4().hex[:8]}",
+                 "original_prompt": prompt,
+                 "started_at": time.perf_counter(),
+                 "fidelity_review": review_fidelity,
+                 "fidelity_choice": None}
+        get_stepper().invoke(state, _step_config(run_id))   # pauses before the first node
+        _step_runs[run_id] = now
+        return _run_page(run_id, to_end)
+
+
+def next_step(run_id: str, to_end: bool = False) -> dict:
+    """Run the next page of a step-by-step run (or the rest of it with to_end).
+
+    Raises LookupError for an unknown or finished run."""
+    with _step_lock:
+        return _run_page(run_id, to_end)
+
+
+def discard_steps(run_id: str) -> bool:
+    """Drop an unfinished step-by-step run (the dashboard's Reset). Returns whether it existed."""
+    with _step_lock:
+        if run_id not in _step_runs:
+            return False
+        _forget_step_run(run_id)
+        return True
+
+
+def choose_fidelity(run_id: str, choice: str, to_end: bool = False) -> dict:
+    """Answer a paused fidelity review ("optimized" or "original") and re-run verify_fidelity with it."""
+    if choice not in ("optimized", "original"):
+        raise ValueError(f"choice must be 'optimized' or 'original', not {choice!r}")
+    with _step_lock:
+        if run_id not in _step_runs:
+            raise LookupError(f"no unfinished step-by-step run {run_id!r}")
+        app, config = get_stepper(), _step_config(run_id)
+        snapshot = app.get_state(config)
+        if not snapshot.values.get("awaiting_fidelity_review"):
+            raise ValueError("this run is not waiting for a fidelity decision")
+        # Rewind to just after optimize_prompt, so verify_fidelity runs again with the choice.
+        app.update_state(config, {"fidelity_choice": choice, "awaiting_fidelity_review": False},
+                         as_node="optimize_prompt")
+        return _run_page(run_id, to_end)
 
 
 def _print_summary(result: dict):

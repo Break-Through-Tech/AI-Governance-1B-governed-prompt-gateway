@@ -26,6 +26,8 @@ def fake_intent_model(monkeypatch):
 @pytest.fixture(autouse=True)
 def offline_backends():
     """Use deterministic risk, cache, and generation backends during tests."""
+    # The NLI fidelity check is off here (its model is large); test_nli_fidelity.py turns it on.
     with settings.override({"risk": {"backend": "stub"}, "cache": {"backend": "stub"},
-                            "generation": {"simulate": True}}):
+                            "generation": {"simulate": True},
+                            "optimizer": {"fidelity": {"nli": {"enabled": False}}}}):
         yield
