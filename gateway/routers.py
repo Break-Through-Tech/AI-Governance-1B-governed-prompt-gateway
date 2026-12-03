@@ -16,6 +16,8 @@ def after_fidelity(state) -> str:
         return "pass"
     if state.get("optimization_attempts", 0) < settings.get("optimizer")["max_attempts"]:
         return "fail, retry left"
+    if state.get("awaiting_fidelity_review"):
+        return "fail, awaiting review"
     return "fail, no retries"
 
 

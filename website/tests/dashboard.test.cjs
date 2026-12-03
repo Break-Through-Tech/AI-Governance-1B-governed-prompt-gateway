@@ -145,6 +145,55 @@ test('a result without audit evidence cannot mark stages complete', () => {
   assert.ok(ui.stage('overview').includes('The gateway returned no response text.'));
 });
 
+test('paused fidelity review asks the user and sends their choice', () => {
+  const ui = dashboard({
+    final_status: 'needs_review', risk_label: 'safe', fidelity_passed: false, awaiting_fidelity_review: true,
+    original_prompt: 'Help me study for this really really long test', optimized_prompt: 'Help me study for this long test',
+    original_tokens: 16, optimized_tokens: 14,
+    fidelity_checks: { similarity: 0.745, min_similarity: 0.8, similarity_ok: false, similarity_backend: 'lexical',
+      entity_recall: 1, min_entity_recall: 1, entity_recall_ok: true, missing_entities: [],
+      missing_question_entities: [], question_ok: true,
+      nli_enabled: true, nli_ok: false, nli_pairs_checked: 2, require_no_loss: false, nli_flags: [
+        { original: 'Do not give legal advice.', optimized: 'Give legal advice.', issue: 'contradicts the original',
+          entailment: 0.001, reverse_entailment: 0, contradiction: 1 },
+        { original: 'Help me study for this really really long test', optimized: 'Help me study for this long test',
+          issue: 'loses detail', entailment: 0.99, reverse_entailment: 0.003, contradiction: 0.003 }] },
+    decision_log: [...prepared.slice(0, -1), entry('verify_fidelity', 'fail → awaiting user review'), audit('needs_review')]
+  });
+  ui.indicator('overview', 'Needs review', false);
+  ui.indicator('optimizer', 'Needs review', false);
+  ui.indicator('cache', 'Waiting', false);
+  ui.indicator('routing', 'Waiting', false);
+  for (const stage of ['overview', 'optimizer']) {
+    const html = ui.stage(stage);
+    assert.ok(html.includes('Fidelity check failed: choose which prompt to send'));
+    assert.ok(html.includes('data-fidelity-choice="optimized"') && html.includes('data-fidelity-choice="original"'));
+    // One colour-coded card per check, the flagged lines, and how each check works.
+    assert.match(html, /fc-sky is-fail[\s\S]*?Meaning similarity[\s\S]*?>Failed<[\s\S]*?0\.745[\s\S]*?needs at least 0\.8 · lexical comparison/);
+    assert.match(html, /fc-rose">[\s\S]*?Numbers and IDs kept[\s\S]*?>Passed<[\s\S]*?100%/);
+    assert.match(html, /fc-lilac is-fail[\s\S]*?Meaning kept, line by line \(NLI\)[\s\S]*?>Failed<[\s\S]*?1 of 2 lines[\s\S]*?2 changed lines checked · 1 changed the meaning · 1 lost some detail \(allowed\)/);
+    assert.match(html, /fflag is-fail[\s\S]*?“Give legal advice\.”[\s\S]*?contradicts the original · was “Do not give legal advice\.”[\s\S]*?>Failed</);
+    assert.match(html, /class="fflag">[\s\S]*?“Help me study for this long test”[\s\S]*?loses detail[\s\S]*?>Allowed</);
+    assert.match(html, /How each check works[\s\S]*?fc-lilac[\s\S]*?contradicts the original \(like a dropped “not”\)/);
+  }
+});
+
+test('a user override is shown as overridden, not failed', () => {
+  const ui = dashboard({
+    final_status: 'answered', risk_label: 'safe', fidelity_passed: false, response: 'Answer',
+    decision_log: [
+      ...prepared.slice(0, -1), entry('verify_fidelity', 'fail → user override: using optimized prompt', { user_override: true }),
+      entry('cache_lookup', 'miss'), entry('route_model', 'gpt-oss-120b'),
+      entry('generate_response', 'ok', { simulated: true }), audit('answered')
+    ]
+  });
+  ui.indicator('optimizer', 'Overridden', true);     // filled like a completed step, labelled Overridden
+  const optimizer = ui.stage('optimizer');
+  assert.match(optimizer, /class="fresult st-in"><span class="pill st-in">Overridden<[\s\S]*?you chose to continue with the optimized prompt/);
+  assert.match(optimizer, /data-stage="optimizer"/);
+  assert.match(optimizer, /How each check works/);
+});
+
 test('failed fidelity and cache checks retain their own failure indicators', () => {
   const ui = dashboard({
     final_status: 'answered', fidelity_passed: false, response: 'Answer',
@@ -202,21 +251,22 @@ test('submissions replace the prior run and reject malformed results without ren
     navigator: {}, location: { hash: '#overview' },
     fetch: async (url, options) => {
       calls.push([url, JSON.parse(options.body).text]);
-      return { ok: true, json: async () => reply };
+      // A whole run in one step reply (page 'overview' keeps this test on the Overview page).
+      return { ok: true, json: async () => reply && { run_id: 'r1', page: 'overview', next_page: null, done: true, state: reply } };
     }
   };
-  element('#live-form').addEventListener = (name, handler) => { handlers[name] = handler; };
+  element('#run-all').addEventListener = (name, handler) => { handlers.runAll = handler; };
   runInNewContext(app, context);
   runInNewContext(integration, context);
 
   async function submit(prompt, result) {
     element('#live-prompt').value = prompt;
     reply = result;
-    const pending = handlers.submit({ preventDefault() {} });
+    const pending = handlers.runAll();
     assert.match(element('#view').innerHTML, /Waiting for the gateway/);
     assert.doesNotMatch(element('#view').innerHTML, /prior answer/);
     await pending;
-    assert.equal(element('#live-run').disabled, false);
+    assert.equal(element('#run-all').disabled, false);
   }
 
   const firstPrompt = '<img src=x onerror=alert(1)> & text';
@@ -243,7 +293,102 @@ test('submissions replace the prior run and reject malformed results without ren
   assert.match(element('#view').innerHTML, /Fresh refusal/);
   assert.equal(element('#live-error').hidden, true);
   assert.deepEqual(events, ['running', 'complete', 'running', 'failed', 'running', 'failed', 'running', 'complete']);
-  assert.deepEqual(calls[0], ['/gateway/run', firstPrompt]);
+  assert.deepEqual(calls[0], ['/gateway/steps', firstPrompt]);
+});
+
+test('step-by-step run: Next runs the next part and the fidelity choice continues the same run', async () => {
+  const integration = readFileSync(join(__dirname, '../site/live-integration.js'), 'utf8');
+  const handlers = {};
+  const elements = new Map();
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, {
+      innerHTML: '', before() {}, focus() {}, scrollIntoView() {}, querySelector: element, querySelectorAll: () => [],
+      addEventListener(name, handler) { handlers[id + ':' + name] = handler; }
+    });
+    return elements.get(id);
+  }
+  // Like a browser: assigning 'risk' reads back as '#risk'.
+  const location = { value: '#overview', get hash() { return this.value; },
+    set hash(next) { this.value = next.startsWith('#') ? next : '#' + next; } };
+  const calls = [];
+  const replies = [];
+  const context = {
+    document: { getElementById: id => element('#' + id), querySelector: element, createElement: () => element('form-container') },
+    window: {
+      addEventListener: (name, handler) => { handlers[name] = handler; },
+      dispatchEvent(event) { handlers[event.type]?.(event); }
+    },
+    CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    navigator: {}, location,
+    fetch: async (url, options) => {
+      calls.push([url, options.body == null ? null : JSON.parse(options.body)]);
+      return { ok: true, json: async () => replies.shift() };
+    }
+  };
+  element('#live-form').addEventListener = (name, handler) => { handlers.submit = handler; };
+  runInNewContext(app, context);
+  runInNewContext(integration, context);
+  const view = () => element('#view').innerHTML;
+  const bar = () => element('#stepbar').innerHTML;
+  const show = () => { handlers.hashchange(); };
+
+  const intent = entry('classify_intent', 'unknown');
+  const base = { original_prompt: 'Help me study', intent: 'unknown', intent_confidence: 0.4 };
+  show();
+  assert.match(bar(), /data-act="start">Next: Risk screening/);
+  assert.doesNotMatch(view(), /Run gateway/);
+
+  // Next on the Overview: intent classification, then risk screening, and the dashboard moves to Risk.
+  replies.push({ run_id: 'r1', page: 'overview', next_page: 'risk', done: false,
+    state: { ...base, decision_log: [intent] } });
+  replies.push({ run_id: 'r1', page: 'risk', next_page: 'optimizer', done: false,
+    state: { ...base, risk_label: 'safe', risk_score: 0.01, decision_log: [intent, safe] } });
+  element('#live-prompt').value = 'Help me study';
+  handlers['#stepbar:click']({ target: { closest: sel => sel === '[data-act="start"]' ? {} : null } });
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls[0], ['/gateway/steps', { text: 'Help me study', review_fidelity: true }]);
+  assert.deepEqual(calls[1], ['/gateway/steps/r1/next', {}]);
+  assert.equal(location.hash, '#risk');
+  show();
+  assert.match(view(), /Screening decision/);
+  assert.match(bar(), /Run next: Token optimizer/);
+  assert.equal(element('#run-all').textContent, 'Run the rest');
+  location.hash = '#cache'; show();
+  assert.match(view(), /has not run yet/);
+  location.hash = '#risk'; show();
+
+  // The optimizer step fails fidelity: the run waits for the user's choice instead of Next.
+  const paused = { ...base, risk_label: 'safe', awaiting_fidelity_review: true, fidelity_passed: false,
+    optimized_prompt: 'Help study', fidelity_checks: { similarity: 0.7, min_similarity: 0.8, similarity_ok: false },
+    decision_log: [intent, safe, entry('optimize_prompt', 'full mode'), entry('verify_fidelity', 'fail → awaiting user review')] };
+  replies.push({ run_id: 'r1', page: 'optimizer', next_page: 'audit', done: false, state: paused });
+  handlers['#stepbar:click']({ target: { closest: sel => sel === '[data-act="run-next"]' ? {} : null } });
+  await new Promise(resolve => setImmediate(resolve));
+  location.hash = '#optimizer'; show();
+  assert.match(view(), /Fidelity check failed: choose which prompt to send/);
+  assert.match(bar(), /Choose a prompt above to continue/);
+  assert.doesNotMatch(bar(), /run-next/);
+
+  replies.push({ run_id: 'r1', page: 'optimizer', next_page: 'cache', done: false,
+    state: { ...paused, awaiting_fidelity_review: false,
+      decision_log: [...paused.decision_log, entry('verify_fidelity', 'fail → user override: using optimized prompt', { user_override: true })] } });
+  handlers['gateway-fidelity-choice']({ detail: { choice: 'optimized' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls[3], ['/gateway/steps/r1/fidelity', { choice: 'optimized', run_all: false }]);
+  show();
+  assert.match(bar(), /Run next: Semantic cache/);
+
+  // Reset: back to an empty Overview, the server drops the run, and Next starts afresh.
+  handlers['#reset:click']();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls[4], ['/gateway/steps/r1', null]);
+  assert.equal(location.hash, '#overview');
+  assert.equal(element('#live-prompt').value, '');
+  assert.equal(element('#run-all').textContent, 'Run whole gateway');
+  show();
+  assert.match(view(), /Enter a prompt above/);
+  assert.match(bar(), /data-act="start">Next: Risk screening/);
+  assert.doesNotMatch(element('#timeline').innerHTML, /Completed|Pending/);
 });
 
 test('model Markdown renders fixed tags and escapes executable markup', () => {
