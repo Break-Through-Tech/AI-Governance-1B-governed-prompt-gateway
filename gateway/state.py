@@ -38,6 +38,7 @@ class GatewayState(TypedDict, total=False):
     fidelity_checks: dict                # each check's result, for the UI and the audit log
     prompt_for_model: str                # optimized_prompt if fidelity passed (or the user overrode), else original_prompt
     model_input_tokens: int              # tokens in prompt_for_model
+    fidelity_override: bool               # a failed rewrite was selected by explicit override
     awaiting_fidelity_review: bool       # fidelity failed and the run stopped for the user's choice
 
     # 6, 9. cache_lookup / cache_store
@@ -79,7 +80,8 @@ WRITES: dict[str, set[str]] = {
     "optimize_prompt": {"optimized_prompt", "optimized_tokens", "techniques_applied",
                         "optimization_attempts", "optimizer_mode"},
     "verify_fidelity": {"fidelity_score", "fidelity_passed", "fidelity_checks", "optimizer_mode",
-                        "prompt_for_model", "model_input_tokens", "awaiting_fidelity_review"},
+                        "prompt_for_model", "model_input_tokens", "fidelity_override", "awaiting_fidelity_review"},
+    "screen_model_prompt": {"risk_label", "risk_score", "risk_categories"},
     "cache_lookup": {"cache_hit", "cache_similarity", "response", "response_source", "local_inventory"},
     "route_model": {"model_id", "model_tier", "cost_estimate"},
     "generate_response": {"response", "response_source", "output_tokens", "generation_error", "failed_models"},

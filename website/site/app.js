@@ -127,7 +127,7 @@
       if (overridden()) return 'Overridden';
     }
     if (failed(entry) || (node === 'verify_fidelity' && result.fidelity_passed === false)) return 'Failed';
-    if (node === 'screen_risk') {
+    if (['screen_risk', 'screen_model_prompt'].includes(node)) {
       if (entry.decision === 'unsafe') return 'Blocked';
       if (entry.decision === 'redirect') return 'Redirected';
     }
@@ -142,7 +142,7 @@
   }
 
   // The fidelity check failed and the gateway paused for the user's choice (see fidelityReview).
-  const awaitingReview = () => result.awaiting_fidelity_review === true || result.final_status === 'needs_review';
+  const awaitingReview = () => result.awaiting_fidelity_review === true && (!step || !step.done);
   const overridden = () => latest('verify_fidelity')?.metrics?.user_override === true;
 
   function hasResponse() {
@@ -175,11 +175,12 @@
   function nliSummary(c) {
     if (c.nli_enabled !== true) return null;
     if (c.nli_error) return `Not run: ${c.nli_error}`;
-    if (!c.nli_pairs_checked) return 'No changed lines to check';
+    if (!c.nli_pairs_checked) return c.structural_fidelity_ok === false
+      ? 'Protected content changed before entailment could be established' : 'No changed lines to check';
     const failing = nliFailing(c);
     const flags = c.nli_flags ?? [];
     return `${number(c.nli_pairs_checked)} changed line${c.nli_pairs_checked === 1 ? '' : 's'} checked · `
-      + (failing ? `${failing} changed the meaning` : 'no meaning changes')
+      + (failing ? `${failing} fidelity issue${failing === 1 ? '' : 's'}` : 'no meaning changes')
       + (flags.length > failing ? ` · ${flags.length - failing} lost some detail (allowed)` : '');
   }
   const nliFailing = c => (c.nli_flags ?? []).filter(f => f.issue !== 'loses detail' || c.require_no_loss).length;
@@ -193,9 +194,10 @@
       'Every number, amount, date, section or policy ID (anything with a digit, like §4.2 or $1,500) must still be in the optimized prompt.' },
     { color: 'aqua', name: 'Question details kept', how: () =>
       'The numbers and IDs in the customer’s actual question must all survive, even when other context is trimmed.' },
-    { color: 'lilac', name: 'Meaning kept, line by line (NLI)', how: () =>
-      'A small entailment model compares each changed line with its original, in both directions. A line fails if it '
-      + 'contradicts the original (like a dropped “not”) or says something new. Lines that only lose detail are listed but allowed.' }
+    { color: 'lilac', name: 'Meaning kept, line by line (NLI)', how: c =>
+      'The gateway checks for missing instructions and changed restrictions. An entailment model compares changed '
+      + 'lines in both directions to catch contradictions and additions. '
+      + (c.require_no_loss ? 'Lost details also fail fidelity.' : 'Lost details are flagged for inspection.') }
   ];
 
   // A bar from 0 to 1 with a tick at the threshold.
@@ -220,7 +222,7 @@
     const pct = v => Number.isFinite(v) ? number(Math.round(v * 1000) / 10) + '%' : 'N/A';
     const pairs = c.nli_pairs_checked ?? 0;
     const nliValue = c.nli_enabled !== true ? 'Off' : c.nli_error ? 'Not run'
-      : pairs ? `${number(pairs - nliFailing(c))} of ${number(pairs)} lines` : 'No changes';
+      : pairs ? `${number(pairs)} checked` : c.structural_fidelity_ok === false ? 'Protected content changed' : 'No changes';
     return `<div class="fchecks">`
       + checkCard(similarity, verdict(c.similarity_ok), number(c.similarity),
         `needs at least ${number(c.min_similarity)} · ${c.similarity_backend ?? 'lexical'} comparison`,
@@ -233,7 +235,7 @@
         missing(c.missing_question_entities) || 'every number and ID in the question is still there')
       + checkCard(nli, c.nli_enabled === true ? verdict(c.nli_ok) : 'Off', nliValue,
         nliSummary(c) ?? 'Turned off in config.yaml (optimizer.fidelity.nli)',
-        pairs && !c.nli_error ? meter((pairs - nliFailing(c)) / pairs) : '')
+        pairs && !c.nli_error ? meter(Math.max(0, pairs - nliFailing(c)) / pairs) : '')
       + '</div>';
   }
 
@@ -242,9 +244,10 @@
     if (!flags.length) return '';
     return `<div class="fflags"><span class="fsection">Lines the NLI check flagged</span>` + flags.map(f => {
       const status = f.issue === 'loses detail' && !c.require_no_loss ? 'Allowed' : 'Failed';
+      const scores = f.entailment == null ? '' : ` · entailment ${number(f.entailment)}, contradiction ${number(f.contradiction)}`;
       return `<div class="fflag${status === 'Failed' ? ' is-fail' : ''}"><div class="row-main">
-        <span class="row-title">“${escape(f.optimized)}”</span>
-        <span class="row-sub">${escape(f.issue)} · was “${escape(f.original)}” · entailment ${number(f.entailment)}, contradiction ${number(f.contradiction)}</span></div>
+        <span class="row-title">“${escape(f.optimized || 'Omitted')}”</span>
+        <span class="row-sub">${escape(f.issue)}${f.original ? ` · was “${escape(f.original)}”` : ''}${scores}</span></div>
         <span class="pill ${statusTone(status)}">${status}</span></div>`;
     }).join('') + '</div>';
   }
@@ -262,7 +265,9 @@
     const label = d.fidelity_passed === true ? 'Passed' : d.fidelity_passed !== false ? 'N/A'
       : overridden() ? 'Overridden' : awaitingReview() ? 'Needs review' : 'Failed';
     const text = {
-      Passed: 'The optimized prompt keeps the original meaning, so it is the one sent on.',
+      Passed: entry?.decision === 'user chose original prompt'
+        ? 'Fidelity passed. You chose the original prompt.'
+        : 'The optimized prompt passed fidelity verification.',
       Overridden: 'Failed · you chose to continue with the optimized prompt.',
       'Needs review': 'Failed · waiting for your choice.',
       Failed: entry?.decision === 'fail → user chose original prompt'
@@ -278,6 +283,11 @@
     const c = d.fidelity_checks ?? {};
     const checks = fidelityCards(c) + nliFlags(c)
       + `<details class="fhow-details"><summary>How each check works</summary>${fidelityHow(c)}</details>`;
+    const optimizedChoice = c.override_allowed === false
+      ? `<p class="hint">${c.structural_fidelity_ok === false
+        ? 'Use the original prompt to preserve the protected content.'
+        : 'Use the original prompt because the rewrite could not be verified.'}</p>`
+      : `<button type="button" class="btn btn-primary" data-fidelity-choice="optimized"${step?.busy ? ' disabled' : ''}>Continue with optimized prompt</button>`;
     return panel('shield', 'Fidelity check failed: choose which prompt to send',
       `<p class="hint">The optimized prompt did not pass every fidelity check, so the gateway paused before
         the cache and the model. Compare the two prompts and choose how to continue. Nothing has been sent yet.</p>`
@@ -285,8 +295,8 @@
       + `<div class="cols">${panel('doc', `Original prompt · ${number(d.original_tokens)} tokens`, quote(d.original_prompt))}
         ${panel('compress', `Optimized prompt · ${number(d.optimized_tokens)} tokens`, quote(d.optimized_prompt))}</div>`
       + `<div class="actions">
-          <button type="button" class="btn btn-primary" data-fidelity-choice="optimized">Continue with optimized prompt</button>
-          <button type="button" class="btn btn-ghost" data-fidelity-choice="original">Use original prompt</button>
+          ${optimizedChoice}
+          <button type="button" class="btn btn-ghost" data-fidelity-choice="original"${step?.busy ? ' disabled' : ''}>Use original prompt</button>
         </div>`);
   }
 
@@ -329,7 +339,7 @@
   function overview() {
     const d = result;
     const stages = [
-      ['Intent classification', 'classify_intent'], ['Risk screening', 'screen_risk'],
+      ['Intent classification', 'classify_intent'], ['Risk screening', latest('screen_model_prompt') ? 'screen_model_prompt' : 'screen_risk'],
       ['Token optimization', 'optimize_prompt'], ['Fidelity verification', 'verify_fidelity'],
       ['Cache lookup', 'cache_lookup'], ['Model routing', 'route_model'],
       ['Generation', 'generate_response'], ['Audit', 'finalize_audit']
@@ -363,13 +373,17 @@
 
   function risk() {
     const d = result;
-    const entry = latest('screen_risk');
+    const original = latest('screen_risk');
+    const prepared = latest('screen_model_prompt');
+    const entry = prepared ?? original;
     const decision = { safe: 'Safe', unsafe: 'Blocked', redirect: 'Redirected' }[d.risk_label] ?? 'N/A';
     const categories = d.risk_categories;
     return stats(stat('Screening decision', decision), stat('Risk score', number(d.risk_score)),
       stat('Screening latency', Number.isFinite(entry?.duration_ms) ? `${number(entry.duration_ms)} ms` : 'N/A'))
       + panel('shield', 'Screening results', rows([
         row('Risk classification', d.risk_label ?? 'N/A'),
+        ...(prepared ? [row('Original prompt', original?.decision ?? 'N/A'),
+          row('Prepared prompt', prepared.decision, nodeStatus('screen_model_prompt'))] : []),
         row('Detected categories', categories?.length ? categories.join(', ') : (failed(entry) ? 'N/A' : 'None reported')),
         row('Decision explanation', entry?.reason ?? 'N/A')
       ]))
@@ -404,7 +418,7 @@
     if (!lookup && awaitingReview()) return empty('Waiting for your choice on the fidelity check (Token optimizer page).');
     if (!lookup) return empty('Cache lookup was skipped for this execution.');
     const d = result;
-    const status = failed(lookup) ? 'Unavailable' : d.cache_hit === true ? 'Hit' : d.cache_hit === false ? 'Miss' : 'N/A';
+    const status = failed(lookup) ? 'Unavailable' : lookup.decision === 'skipped' ? 'Skipped' : d.cache_hit === true ? 'Hit' : d.cache_hit === false ? 'Miss' : 'N/A';
     const cards = [stat('Cache status', status)];
     if (Number.isFinite(d.cache_similarity)) cards.push(stat('Similarity', number(d.cache_similarity)));
     if (Number.isFinite(lookup.metrics?.min_similarity)) {
@@ -468,6 +482,7 @@
 
   function pageStatus(route) {
     if (route === 'overview') return stepping() ? nodeStatus('classify_intent') : outcomeStatus();
+    if (route === 'risk' && latest('screen_model_prompt')) return nodeStatus('screen_model_prompt');
     if (stepping() && !pageRan(route) && !(awaitingReview() && ['cache', 'routing'].includes(route))) return 'Pending';
     if (awaitingReview() && ['cache', 'routing'].includes(route)) return 'Waiting';
     const status = nodeStatus(pageNodes[route]);
@@ -532,7 +547,7 @@
 
   view.addEventListener('click', async event => {
     const choice = event.target.closest('[data-fidelity-choice]');
-    if (choice && result && awaitingReview()) {
+    if (choice && result && awaitingReview() && !step?.busy) {
       view.querySelectorAll('[data-fidelity-choice]').forEach(button => { button.disabled = true; });
       window.dispatchEvent(new CustomEvent('gateway-fidelity-choice', { detail: { choice: choice.dataset.fidelityChoice } }));
       return;

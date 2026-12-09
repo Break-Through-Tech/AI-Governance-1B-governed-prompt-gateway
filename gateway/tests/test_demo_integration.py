@@ -278,8 +278,8 @@ def test_real_demo_screening_intent_and_semantic_cache(client, monkeypatch):
         assert first["fidelity_passed"] and first["original_tokens"] > first["optimized_tokens"]
         assert first["model_id"] and first["model_tier"]
         assert [e["node"] for e in first["decision_log"]] == [
-            "classify_intent", "screen_risk", "optimize_prompt", "verify_fidelity", "cache_lookup",
-            "route_model", "generate_response", "cache_store", "finalize_audit",
+            "classify_intent", "screen_risk", "optimize_prompt", "verify_fidelity", "screen_model_prompt",
+            "cache_lookup", "route_model", "generate_response", "cache_store", "finalize_audit",
         ]
         assert first["response"] == f"[Simulated response from {first['model_id']}]"
 
@@ -650,3 +650,29 @@ def test_local_cache_does_not_cross_a_higher_risk_floor(monkeypatch, semantic):
     higher = run(prompt)
     assert higher["final_status"] == "failed" and not higher["cache_hit"]
     assert len(calls) == 2
+
+
+
+def test_override_bypasses_existing_semantic_entries_and_never_populates_them(client, semantic):
+    text = "Can you help me study for this really really long test i have coming up/"
+    def submit(**choice):
+        reply = client.post("/gateway/run", json={"text": text, **choice})
+        assert reply.status_code == 200
+        return reply.json()
+
+    override = submit(fidelity_choice="optimized")
+    assert override["fidelity_override"] and not override["fidelity_passed"]
+    assert override["final_status"] == "answered"
+    assert semantic.index.ntotal == 0
+    assert any(e["metrics"].get("user_override") for e in override["decision_log"])
+    assert [e["decision"] for e in override["decision_log"] if e["node"].startswith("cache_")] == ["skipped", "skipped"]
+
+    normal = submit()
+    assert normal["final_status"] == "answered" and normal["prompt_for_model"] == text
+    assert semantic.index.ntotal == 1
+    assert submit()["final_status"] == "cached"
+    assert submit(fidelity_choice="optimized")["final_status"] == "answered"
+    original = submit(fidelity_choice="original")
+    assert original["final_status"] == "answered" and original["prompt_for_model"] == text
+    assert not any(e["metrics"].get("user_override") for e in original["decision_log"])
+    assert semantic.index.ntotal == 1

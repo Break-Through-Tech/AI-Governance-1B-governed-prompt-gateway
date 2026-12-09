@@ -12,8 +12,8 @@ def path(result):
 def test_safe_prompt_is_answered():
     r = run("Is water damage from a burst pipe covered?")
     assert r["final_status"] == "answered"
-    assert path(r) == ["classify_intent", "screen_risk", "optimize_prompt", "verify_fidelity", "cache_lookup",
-                       "route_model", "generate_response", "cache_store", "finalize_audit"]
+    assert path(r) == ["classify_intent", "screen_risk", "optimize_prompt", "verify_fidelity", "screen_model_prompt",
+                       "cache_lookup", "route_model", "generate_response", "cache_store", "finalize_audit"]
 
 
 def test_unsafe_prompt_is_blocked_before_optimization():
