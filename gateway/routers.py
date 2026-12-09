@@ -12,13 +12,12 @@ def after_risk(state) -> str:
 
 
 def after_fidelity(state) -> str:
-    if state.get("fidelity_passed"):
-        return "pass"
-    if state.get("optimization_attempts", 0) < settings.get("optimizer")["max_attempts"]:
-        return "fail, retry left"
     if state.get("awaiting_fidelity_review"):
         return "fail, awaiting review"
-    return "fail, no retries"
+    if (not state.get("fidelity_passed") and state.get("fidelity_choice") != "original"
+            and state.get("optimization_attempts", 0) < settings.get("optimizer")["max_attempts"]):
+        return "fail, retry left"
+    return "screen changed prompt" if state["prompt_for_model"] != state["original_prompt"] else "unchanged prompt"
 
 
 def after_cache(state) -> str:

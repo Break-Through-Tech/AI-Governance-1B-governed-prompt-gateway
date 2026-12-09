@@ -43,9 +43,11 @@ flowchart TD
     screen_risk -- "safe" --> optimize_prompt
     handle_unsafe --> finalize_audit
     optimize_prompt --> verify_fidelity
-    verify_fidelity -- "pass" --> cache_lookup
+    verify_fidelity -- "unchanged prompt" --> cache_lookup
+    verify_fidelity -- "screen changed prompt" --> screen_model_prompt
+    screen_model_prompt -- "safe" --> cache_lookup
+    screen_model_prompt -- "unsafe / redirect" --> handle_unsafe
     verify_fidelity -- "fail, retry left" --> optimize_prompt
-    verify_fidelity -- "fail, no retries" --> cache_lookup
     verify_fidelity -- "fail, awaiting review" --> finalize_audit
     cache_lookup -- "hit" --> finalize_audit
     cache_lookup -- "miss" --> route_model
@@ -71,7 +73,8 @@ prompt continues to the cache. See §6.)
 | 2 | `screen_risk` | Risk screening | `original_prompt`, `intent` | `risk_label`, `risk_score`, `risk_categories` | Juee / Daniel (wraps `toxicity-detection-api/pipeline.py`) |
 | 3 | `handle_unsafe` | Risk screening | `risk_label`, `risk_categories` | `response`, `final_status` | Juee / Daniel |
 | 4 | `optimize_prompt` | Token optimizer | `original_prompt`, `optimizer_mode` | `optimized_prompt`, `optimized_tokens`, `techniques_applied`, `optimization_attempts` | **Riya Zingade** |
-| 5 | `verify_fidelity` | Token optimizer | `original_prompt`, `optimized_prompt` | `fidelity_score`, `fidelity_passed`, `fidelity_checks`, `optimizer_mode`, `prompt_for_model`, `model_input_tokens` | **Riya Zingade** |
+| 5 | `verify_fidelity` | Token optimizer | `original_prompt`, `optimized_prompt` | `fidelity_score`, `fidelity_passed`, `fidelity_checks`, `optimizer_mode`, `prompt_for_model`, `model_input_tokens`, `fidelity_override`, `awaiting_fidelity_review` | **Riya Zingade** |
+| 5a | `screen_model_prompt` | Token optimizer | `prompt_for_model`, `risk_score` | `risk_label`, `risk_score`, `risk_categories` | Risk screening |
 | 6 | `cache_lookup` | Semantic cache | `prompt_for_model` | `cache_hit`, `cache_similarity`, `response`, `response_source` (on hit), `local_inventory` (local mode) | Vanessa (wraps `toxicity-detection-api/cache.py`) |
 | 7 | `route_model` | Model routing | `intent`, `risk_score`, `model_input_tokens`, `failed_models` | `model_id`, `model_tier`, `cost_estimate` | Naivy |
 | 8 | `generate_response` | Overview | `prompt_for_model`, `model_id` | `response`, `response_source`, `output_tokens`, `generation_error`, `failed_models` | _TBD_ |
@@ -94,21 +97,19 @@ related pipeline steps, not tied to one person.
 - **`optimize_prompt`**: applies the optimizer techniques (whitespace, markup, filler, concise rewriting,
   dedup, plus the risky ones: context pruning and article dropping). In `safe` mode it skips the techniques
   marked `risk: true`.
-- **`verify_fidelity`**: runs three checks, and all three must pass:
+- **`verify_fidelity`**: runs four checks:
   1. **Similarity**: original vs optimized, at least `min_similarity`. The `lexical` backend (default, no
      dependencies) is cosine similarity over content words. `embedding` uses sentence-transformers.
   2. **Entity recall**: every number, amount, date, section or policy ID (anything containing a digit, e.g.
      `§4.2`, `$1,500`, `HO-12345`) must survive, up to `min_entity_recall`.
   3. **Question entities**: every entity in the user's actual question must survive.
-  4. **Meaning, line by line (NLI)**, `optimizer.fidelity.nli`: each changed line of the optimized prompt is
-     paired with the original line it came from, and a small entailment model
-     (`cross-encoder/nli-deberta-v3-xsmall`, ~290 MB, CPU, about 20–70 ms per prompt) checks both directions.
-     It fails if a line **contradicts** its original (a dropped "not" or "never") or **says something the
-     original doesn't**. A line that **loses detail** is reported but allowed, unless `require_no_loss: true`:
-     the model can't tell a harmless cut ("really really long" → "long") from a real one ("only" dropped).
-     If the model can't load, the check fails with `nli_error` rather than guessing. Results are in
-     `fidelity_checks` (`nli_ok`, `nli_flags`, ...), and the dashboard lists each flagged line.
-     Download the model before an offline demo:
+  4. **Meaning and protected content**: align sentence and list units in order. A unique omitted or added
+     unit, changed numeric values or IDs, and changed negations, restrictions or privacy terms fail before a
+     rewrite can be approved. The NLI cross-encoder checks aligned edits in both directions. By default,
+     contradictions, additions and lost detail fail. Unchanged text needs no inference. If a changed unit
+     exceeds the model context, too many units changed, or the model fails to load, use the original.
+     Download the [Hugging Face model](https://huggingface.co/cross-encoder/nli-deberta-v3-xsmall) into
+     the persistent cache before running offline:
      `python -c "from sentence_transformers import CrossEncoder; CrossEncoder('cross-encoder/nli-deberta-v3-xsmall')"`.
 
   It sets `prompt_for_model`, the prompt every later node uses, and `model_input_tokens`.
@@ -120,7 +121,12 @@ related pipeline steps, not tied to one person.
   `fidelity_choice`: `"optimized"` sends the optimized prompt anyway (logged as a user override with
   `user_override: true`; `fidelity_passed` stays `False`), and `"original"` sends the original prompt.
   `gateway.graph.run(prompt, review_fidelity=True, fidelity_choice=...)` and `POST /gateway/run`
-  (`{"text", "review_fidelity", "fidelity_choice"}`) both accept these.
+  (`{"text", "review_fidelity", "fidelity_choice"}`) both accept these. Omissions and changes to protected
+  content, or unavailable NLI results, leave only the original choice. While a stepped review is pending,
+  Next and Run the rest return the same checkpoint. Reset can discard that checkpoint.
+
+- **`screen_model_prompt`**: screen a changed prompt again before cache lookup or generation. Both prompts
+  must be safe. Routing uses the higher score. The model detector scans overlapping 512-token windows.
 
 **Step-by-step runs (the dashboard's Next button).** The dashboard runs the graph one page at a time,
 using the same graph compiled with an in-memory checkpointer and `interrupt_before` every node
@@ -141,6 +147,8 @@ are lost on restart, forgotten when finished, and discarded after an hour unfini
   On the UI's sample prompt, full mode reaches −50% but context pruning drops the `Auto §9.4` line, so check 2
   fails. The retry in safe mode reaches −29% and passes.
 - **`cache_lookup` / `cache_store`**: the default process-local FAISS cache embeds the original question.
+  Applied fidelity overrides and explicit original choices bypass both lookup and storage. The audit records
+  the choice and the cache bypass.
   Reuse requires matching context, intent, numeric entities, and negation markers. Unknown intents
   require an exact question match. Lookup runs after risk screening, and only safe, successful
   responses are stored. The default similarity cutoff is `0.90`. Generation modes use separate
@@ -196,7 +204,8 @@ class GatewayState(TypedDict, total=False):
     fidelity_checks: dict                # each check's result and threshold, for the UI and the audit log
     prompt_for_model: str                # optimized_prompt if fidelity passed (or the user overrode), else original_prompt
     model_input_tokens: int              # tokens in prompt_for_model
-    awaiting_fidelity_review: bool       # fidelity failed and the run stopped for the user's choice
+    fidelity_override: bool               # a failed rewrite was selected by explicit override
+    awaiting_fidelity_review: bool        # fidelity failed and the run stopped for the user's choice
 
     # 6, 9. cache_lookup / cache_store
     cache_hit: bool
@@ -261,10 +270,12 @@ sign-off from every owner who reads it (see the "Reads" column in §3).
 | | | `unsafe` or `redirect` | `handle_unsafe` |
 | `handle_unsafe` | | always | `finalize_audit` |
 | `optimize_prompt` | | always | `verify_fidelity` |
-| `verify_fidelity` | `fidelity_passed`, `optimization_attempts` | passed | `cache_lookup` |
-| | | failed and `optimization_attempts < optimizer.max_attempts` | `optimize_prompt` (retry in `safe` mode) |
-| | `awaiting_fidelity_review` | failed, no retries left, and the run asked for review (`fidelity_review`) with no `fidelity_choice` yet | `finalize_audit` (`final_status = "needs_review"`) |
-| | | failed and no retries left | `cache_lookup` (with the original prompt, or the optimized one if `fidelity_choice = "optimized"`) |
+| `verify_fidelity` | `fidelity_passed`, `fidelity_choice`, `optimization_attempts` | failed with retries left | `optimize_prompt` (retry in `safe` mode) |
+| | `awaiting_fidelity_review` | failed after retries and waiting for a choice | `finalize_audit` for one-shot requests. Stepped requests stay paused. |
+| | `prompt_for_model`, `original_prompt` | selected prompt unchanged | `cache_lookup` |
+| | | selected prompt changed | `screen_model_prompt` |
+| `screen_model_prompt` | `risk_label` | `safe` | `cache_lookup` |
+| | | `unsafe` or `redirect` | `handle_unsafe` |
 | `cache_lookup` | `cache_hit` | `True` | `finalize_audit` |
 | | | `False` | `route_model` |
 | `route_model` | `model_id` | a model was chosen | `generate_response` |

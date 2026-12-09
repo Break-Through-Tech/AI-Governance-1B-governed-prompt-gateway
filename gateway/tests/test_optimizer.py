@@ -40,9 +40,13 @@ def test_verbose_keeps_capitalization():
 
 
 def test_dedup_removes_repeated_instruction():
-    out = opt("Never give legal advice. Only answer from policy context. "
-              "Remember: never give legal advice, and only answer from policy context.", "dedup")
+    out = opt("Never give legal advice. Only answer from policy context. Never give legal advice.", "dedup")
     assert out == "Never give legal advice. Only answer from policy context."
+
+
+def test_dedup_keeps_instructions_with_different_restrictions():
+    original = "Only answer claims from this context. Never answer claims from this context."
+    assert opt(original, "dedup") == original
 
 
 def test_prune_drops_unrelated_bullets_only():

@@ -171,10 +171,10 @@ test('paused fidelity review asks the user and sends their choice', () => {
     // One colour-coded card per check, the flagged lines, and how each check works.
     assert.match(html, /fc-sky is-fail[\s\S]*?Meaning similarity[\s\S]*?>Failed<[\s\S]*?0\.745[\s\S]*?needs at least 0\.8 · lexical comparison/);
     assert.match(html, /fc-rose">[\s\S]*?Numbers and IDs kept[\s\S]*?>Passed<[\s\S]*?100%/);
-    assert.match(html, /fc-lilac is-fail[\s\S]*?Meaning kept, line by line \(NLI\)[\s\S]*?>Failed<[\s\S]*?1 of 2 lines[\s\S]*?2 changed lines checked · 1 changed the meaning · 1 lost some detail \(allowed\)/);
+    assert.match(html, /fc-lilac is-fail[\s\S]*?Meaning kept, line by line \(NLI\)[\s\S]*?>Failed<[\s\S]*?2 checked[\s\S]*?2 changed lines checked · 1 fidelity issue · 1 lost some detail \(allowed\)/);
     assert.match(html, /fflag is-fail[\s\S]*?“Give legal advice\.”[\s\S]*?contradicts the original · was “Do not give legal advice\.”[\s\S]*?>Failed</);
     assert.match(html, /class="fflag">[\s\S]*?“Help me study for this long test”[\s\S]*?loses detail[\s\S]*?>Allowed</);
-    assert.match(html, /How each check works[\s\S]*?fc-lilac[\s\S]*?contradicts the original \(like a dropped “not”\)/);
+    assert.match(html, /How each check works[\s\S]*?fc-lilac[\s\S]*?both directions to catch contradictions and additions/);
   }
 });
 
@@ -322,7 +322,8 @@ test('step-by-step run: Next runs the next part and the fidelity choice continue
     navigator: {}, location,
     fetch: async (url, options) => {
       calls.push([url, options.body == null ? null : JSON.parse(options.body)]);
-      return { ok: true, json: async () => replies.shift() };
+      const reply = replies.shift();
+      return { ok: reply?.status !== 404, status: reply?.status, json: async () => reply };
     }
   };
   element('#live-form').addEventListener = (name, handler) => { handlers.submit = handler; };
@@ -361,13 +362,18 @@ test('step-by-step run: Next runs the next part and the fidelity choice continue
   const paused = { ...base, risk_label: 'safe', awaiting_fidelity_review: true, fidelity_passed: false,
     optimized_prompt: 'Help study', fidelity_checks: { similarity: 0.7, min_similarity: 0.8, similarity_ok: false },
     decision_log: [intent, safe, entry('optimize_prompt', 'full mode'), entry('verify_fidelity', 'fail → awaiting user review')] };
-  replies.push({ run_id: 'r1', page: 'optimizer', next_page: 'audit', done: false, state: paused });
+  replies.push({ run_id: 'r1', page: 'optimizer', next_page: null, done: false, state: paused });
   handlers['#stepbar:click']({ target: { closest: sel => sel === '[data-act="run-next"]' ? {} : null } });
   await new Promise(resolve => setImmediate(resolve));
   location.hash = '#optimizer'; show();
   assert.match(view(), /Fidelity check failed: choose which prompt to send/);
   assert.match(bar(), /Choose a prompt above to continue/);
   assert.doesNotMatch(bar(), /run-next/);
+  assert.equal(element('#run-all').disabled, true);
+  await handlers['#run-all:click']();
+  await handlers['gateway-next']();
+  assert.equal(calls.length, 3);
+  assert.match(view(), /data-fidelity-choice="original"/);
 
   replies.push({ run_id: 'r1', page: 'optimizer', next_page: 'cache', done: false,
     state: { ...paused, awaiting_fidelity_review: false,
@@ -377,6 +383,7 @@ test('step-by-step run: Next runs the next part and the fidelity choice continue
   assert.deepEqual(calls[3], ['/gateway/steps/r1/fidelity', { choice: 'optimized', run_all: false }]);
   show();
   assert.match(bar(), /Run next: Semantic cache/);
+  assert.equal(element('#run-all').disabled, false);
 
   // Reset: back to an empty Overview, the server drops the run, and Next starts afresh.
   handlers['#reset:click']();
@@ -389,6 +396,17 @@ test('step-by-step run: Next runs the next part and the fidelity choice continue
   assert.match(view(), /Enter a prompt above/);
   assert.match(bar(), /data-act="start">Next: Risk screening/);
   assert.doesNotMatch(element('#timeline').innerHTML, /Completed|Pending/);
+
+  // On expiry, remove stale choices and allow a fresh run.
+  replies.push({ run_id: 'expired', page: 'optimizer', next_page: null, done: false, state: paused });
+  element('#live-prompt').value = 'Help me study';
+  await handlers['#run-all:click']();
+  assert.match(view(), /data-fidelity-choice="original"/);
+  replies.push({ status: 404, detail: 'This run has expired.' });
+  await handlers['gateway-fidelity-choice']({ detail: { choice: 'original' } });
+  assert.doesNotMatch(view(), /data-fidelity-choice/);
+  assert.equal(element('#run-all').disabled, false);
+  assert.match(element('#live-error').textContent, /expired/);
 });
 
 test('model Markdown renders fixed tags and escapes executable markup', () => {
@@ -407,4 +425,22 @@ test('model Markdown renders fixed tags and escapes executable markup', () => {
   assert.match(html, /&lt;img/);
   assert.doesNotMatch(html, /<img|<a\b/);
   ui.indicator('overview', 'Local success', true);
+});
+
+
+
+test('review permits only the original when protected content changed', () => {
+  const ui = dashboard({
+    awaiting_fidelity_review: true, risk_label: 'safe',
+    fidelity_checks: {
+      nli_enabled: true, nli_ok: false, structural_fidelity_ok: false, override_allowed: false, nli_pairs_checked: 0,
+      nli_flags: [{ original: 'Never include personal details.', optimized: '', issue: 'omitted a sentence or instruction' }]
+    },
+    decision_log: [...prepared.slice(0, 2), entry('verify_fidelity', 'fail → awaiting user review')]
+  });
+  const html = ui.stage('optimizer');
+  assert.match(html, /omitted a sentence or instruction/);
+  assert.match(html, /data-fidelity-choice="original"/);
+  assert.match(html, /Protected content changed/);
+  assert.doesNotMatch(html, /data-fidelity-choice="optimized"|>No changes</);
 });

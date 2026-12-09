@@ -51,9 +51,11 @@ def build_graph(checkpointer=None, interrupt_before=None):
     g.add_edge("handle_unsafe", "finalize_audit")
     g.add_edge("optimize_prompt", "verify_fidelity")
     g.add_conditional_edges("verify_fidelity", routers.after_fidelity,
-                            {"pass": "cache_lookup", "fail, retry left": "optimize_prompt",
-                             "fail, no retries": "cache_lookup",
+                            {"unchanged prompt": "cache_lookup", "fail, retry left": "optimize_prompt",
+                             "screen changed prompt": "screen_model_prompt",
                              "fail, awaiting review": "finalize_audit"})
+    g.add_conditional_edges("screen_model_prompt", routers.after_risk,
+                            {"safe": "cache_lookup", "unsafe / redirect": "handle_unsafe"})
     g.add_conditional_edges("cache_lookup", routers.after_cache,
                             {"hit": "finalize_audit", "miss": "route_model"})
     g.add_conditional_edges("route_model", routers.after_route,
@@ -95,7 +97,7 @@ def run(prompt: str, query_id: str | None = None, *, review_fidelity: bool = Fal
 PAGE_OF_NODE = {
     "classify_intent": "overview",
     "screen_risk": "risk", "handle_unsafe": "risk",
-    "optimize_prompt": "optimizer", "verify_fidelity": "optimizer",
+    "optimize_prompt": "optimizer", "verify_fidelity": "optimizer", "screen_model_prompt": "optimizer",
     "cache_lookup": "cache",
     "route_model": "routing", "generate_response": "routing", "cache_store": "routing",
     "finalize_audit": "audit",
@@ -118,7 +120,8 @@ def _step_result(run_id: str, page: str) -> dict:
     app = get_stepper()
     snapshot = app.get_state(_step_config(run_id))
     pending = snapshot.next[0] if snapshot.next else None
-    result = {"run_id": run_id, "page": page, "next_page": PAGE_OF_NODE.get(pending),
+    awaiting_review = snapshot.values.get("awaiting_fidelity_review")
+    result = {"run_id": run_id, "page": page, "next_page": None if awaiting_review else PAGE_OF_NODE.get(pending),
               "done": pending is None, "state": dict(snapshot.values)}
     if pending is None:
         _forget_step_run(run_id)
@@ -139,6 +142,8 @@ def _run_page(run_id: str, to_end: bool = False) -> dict:
         raise LookupError(f"no unfinished step-by-step run {run_id!r}")
     app, config = get_stepper(), _step_config(run_id)
     snapshot = app.get_state(config)
+    if snapshot.values.get("awaiting_fidelity_review"):
+        return _step_result(run_id, "optimizer")
     page = PAGE_OF_NODE[snapshot.next[0]]
     while True:
         app.invoke(None, config)               # runs exactly one node
@@ -200,6 +205,8 @@ def choose_fidelity(run_id: str, choice: str, to_end: bool = False) -> dict:
         snapshot = app.get_state(config)
         if not snapshot.values.get("awaiting_fidelity_review"):
             raise ValueError("this run is not waiting for a fidelity decision")
+        if choice == "optimized" and not snapshot.values["fidelity_checks"]["override_allowed"]:
+            raise ValueError("This rewrite changes protected content or could not be checked. Choose the original prompt.")
         # Rewind to just after optimize_prompt, so verify_fidelity runs again with the choice.
         app.update_state(config, {"fidelity_choice": choice, "awaiting_fidelity_review": False},
                          as_node="optimize_prompt")

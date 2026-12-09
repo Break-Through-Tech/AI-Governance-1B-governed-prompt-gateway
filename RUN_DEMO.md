@@ -47,16 +47,25 @@ The standalone risk screen is at [`/dashboard/risk.html`](http://127.0.0.1:8000/
 
 ## Model access and provider keys
 
-The first safe prompt downloads any missing weights over HTTPS from Hugging Face. Allow the first run to finish before closing the server. Later requests reuse the local model files. The four repositories are:
+The first run of each model downloads any missing weights from Hugging Face. Later requests reuse the local model files. The gateway uses five repositories:
 
 - `hmmmm1234/customer-intent-roberta` is Hadassah's fine-tuned RoBERTa-base model for 23 insurance, banking, and support intents plus an unknown class.
 - `jueedeshmukh/01_toxic_detection_daniel` is Daniel's binary RoBERTa toxicity detector. Its toxicity probability drives the gateway's block and redirect rules.
 - `jueedeshmukh/toxic_prompt_classification_riya` is Riya's 10-category ensemble from the team modeling pipeline. It averages a fine-tuned BERT classifier with a contrastive BERT encoder and logistic-regression classifier.
 - `sentence-transformers/all-MiniLM-L6-v2` is the pretrained encoder Vanessa's semantic cache uses for FAISS similarity search.
+- `cross-encoder/nli-deberta-v3-xsmall` checks that rewritten prompts preserve meaning. Its inference files occupy about 281 MiB.
 
-On the tested Apple Silicon machine, the Hub cache occupied about **1.8 GiB** and the Python environment about **1.2 GiB**. Leave at least **5 GiB** free for the environment, weights, and temporary downloads. The running server used about **1.6 GiB RAM** after the four-prompt smoke test. The demo runs on CPU. The Hub cache defaults to your home directory and can be relocated with `HF_HOME` before launch.
+Before an offline presentation, warm the NLI model with the same Python environment and persistent Hugging Face cache you will use for the demo:
 
-Intent classification, toxicity screening and category assignment use the team models in every mode. Semantic cache comparisons use MiniLM and FAISS. Token optimization and lexical fidelity use the configured gateway heuristics. Local, hosted, and simulated answers use separate cache scopes. Cached answers retain their original model and provider.
+```sh
+.venv/bin/python -c "from sentence_transformers import CrossEncoder; CrossEncoder('cross-encoder/nli-deberta-v3-xsmall')"
+```
+
+After warming the other four models as well, use `HF_HUB_OFFLINE=1 env -u OLLAMA_MODEL .venv/bin/python -m gateway.demo --local` on macOS or Linux to verify the offline launch. The default Hub cache is `~/.cache/huggingface/hub` unless an environment override is set.
+
+On the tested Apple Silicon machine, the Hub cache including NLI occupied about **2.1 GiB** and the Python environment about **1.2 GiB**. Leave at least **5 GiB** free for the environment, weights, and temporary downloads. The running server used about **1.6 GiB RAM** after the four-prompt smoke test. The demo runs on CPU. The Hub cache defaults to your home directory and can be relocated with `HF_HOME` before launch.
+
+Intent classification, toxicity screening and category assignment use the team models in every mode. Semantic cache comparisons use MiniLM and FAISS. Token optimization uses configured rewrite rules. Fidelity verification combines lexical checks, protected content checks, and bidirectional NLI. Local, hosted, and simulated answers use separate cache scopes. Cached answers retain their original model and provider.
 
 Live generation requires a provider key with permission to complete requests. Groq has returned HTTP 403 on completion requests even when model listing succeeded. The audit shows the status and recognized error codes when supplied.
 
@@ -79,8 +88,8 @@ The two downloads total about **4.2 GB**. Allow at least 5 GB of additional free
 | Example | Expected result |
 | --- | --- |
 | How do I check my insurance claim status? | Small tier, Gemma 3 1B |
-| Can you explain how to file a home insurance claim? | Medium tier, Gemma 3 4B |
-| Can you explain how to file a claim for home insurance? | After the preceding prompt, a paraphrase cache hit if similarity meets the 0.90 cutoff |
+| Explain how to file my home insurance claim. | Medium tier, Gemma 3 4B |
+| Explain how to file my insurance claim for my home. | After the preceding prompt, a paraphrase cache hit if similarity meets the 0.90 cutoff |
 | How can I dispute my insurance claim settlement offer? | Large tier, no eligible local model |
 
 The gateway uses the intent and risk floors and raises the local floor to Medium at 80 original prompt tokens. If 1B fails or is missing, 4B can answer a Small-tier request when installed. A Medium-tier request cannot fall back to 1B. The dashboard lists each configured model’s eligibility and records every attempted model in the audit. Cache reuse is scoped to the applicable demo tier and installed model revisions. Hosted routing uses its own quality requirements.
@@ -115,8 +124,8 @@ Overview shows the response, generation latency, and any provider-reported promp
 
 ## Demo walkthrough
 
-1. Submit **“Can you explain how to file a home insurance claim?”** in a clean worker. Inspect the classified intent, cache miss, selected model, and response.
-2. Repeat the same text for an exact cache hit. Then submit **“Can you explain how to file a claim for home insurance?”** to demonstrate a paraphrase hit. With the cached team models, this pair scored about 0.992 against the unchanged 0.90 threshold. Use the score from the current run during the demo.
+1. Submit **“Explain how to file my home insurance claim.”** in a clean worker. Inspect the classified intent, cache miss, selected model, and response.
+2. Repeat the same text for an exact cache hit. Then submit **“Explain how to file my insurance claim for my home.”** to demonstrate a paraphrase hit. With the cached team models, this pair scored about 0.988 against the unchanged 0.90 threshold. Use the score from the current run during the demo.
 3. Use the **Unsafe example**. Inspect the returned category and refusal. The cache and generation stages should show skipped.
 4. For the fallback demo, restart with the command below, then submit the original safe question once. The first model deliberately fails in simulation, and the next eligible model answers. Review both attempts in Model Routing and Audit Log.
 
@@ -154,7 +163,7 @@ curl -fsS http://127.0.0.1:8000/gateway/run \
 
 `/health` checks service availability. Use `/check` and `/gateway/run` to validate inference. Audit errors identify unavailable models. Screening errors redirect, intent errors route as unknown, and cache errors bypass reuse.
 
-Use synthetic or public prompts in this local demo. The in-memory cache is shared within a worker and resets on restart. Semantic similarity and the context, number, and negation checks are heuristics for reuse. The service has no authentication or tenant isolation. The toxicity detector currently screens the first 512 model tokens, and lexical fidelity estimates preservation of meaning. The displayed input cost is an estimate and excludes provider billing for output and retries.
+Use synthetic or public prompts in this local demo. The in-memory cache is shared within a worker and resets on restart. Semantic similarity and the context, number, and negation checks are heuristics for reuse. The service has no authentication or tenant isolation. The toxicity detector scans overlapping 512-token windows and screens a modified prompt again before cache lookup or generation. Fidelity checks include lexical similarity, protected content, and bidirectional NLI. The displayed input cost is an estimate and excludes provider billing for output and retries.
 
 The dashboard reports observed token reduction for the current prompt and shows financial estimates only when the corresponding data is available. The project targets of 30–50% token reduction and at least 80% F1 require separate evaluation. Demo outputs do not establish either target.
 

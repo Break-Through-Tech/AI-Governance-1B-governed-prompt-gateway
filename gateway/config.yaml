@@ -43,7 +43,7 @@ optimizer:                    # owner: Riya
       model: cross-encoder/nli-deberta-v3-xsmall   # ~290 MB, downloaded on first use, runs on CPU
       min_entailment: 0.5             # each optimized line must follow from its original line (nothing added)
       max_contradiction: 0.5          # no optimized line may contradict its original line (e.g. a dropped "not")
-      require_no_loss: false          # also fail when a line loses detail; strict: fails harmless cuts like "really really"
+      require_no_loss: true           # require reverse entailment as well as forward entailment
       max_pairs: 64                   # lines checked per prompt, to bound latency
 
 cache:                        # owner: Vanessa

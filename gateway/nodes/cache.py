@@ -95,6 +95,10 @@ def cache_lookup(state):
     backend = _check_backend()
     if state.get("risk_label") != "safe":
         return {"cache_hit": False, "decision_log": [decision("skipped", "requires safe screening")]}
+    if state.get("fidelity_override") or state.get("fidelity_choice") == "original":
+        return {"cache_hit": False, "decision_log": [decision(
+            "skipped", "explicit fidelity choice requires a fresh response"
+        )]}
     result = {}
     if settings.generation_local():
         inventory = ollama_inventory()
@@ -132,6 +136,8 @@ def cache_store(state):
     backend = _check_backend()
     if state.get("generation_error") or state.get("risk_label") != "safe" or not state.get("response", "").strip():
         return {"decision_log": [decision("skipped", "only successful, safe responses are cached")]}
+    if state.get("fidelity_override") or state.get("fidelity_choice") == "original":
+        return {"decision_log": [decision("skipped", "explicit fidelity choice is isolated from the shared cache")]}
     if settings.generation_local():
         if "local_inventory" not in state:
             return {"decision_log": [decision("skipped", "local model revision unavailable for cache storage")]}

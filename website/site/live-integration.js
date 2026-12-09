@@ -65,7 +65,8 @@
   function validStep(data) {
     return Boolean(data) && typeof data.run_id === 'string' && pages.includes(data.page)
       && (data.next_page == null || pages.includes(data.next_page)) && typeof data.done === 'boolean'
-      && (data.done ? validResult(data.state) : validPartial(data.state));
+      && (data.done ? validResult(data.state) && data.state.final_status !== 'needs_review'
+        && !data.state.awaiting_fidelity_review : validPartial(data.state));
   }
 
   let runId = null;          // the unfinished step-by-step run, if any
@@ -77,7 +78,7 @@
   function setBusy(value) {
     busy = value;
     if (runAllButton) {
-      runAllButton.disabled = value;
+      runAllButton.disabled = value || current?.awaiting_fidelity_review === true;
       runAllButton.textContent = runId ? 'Run the rest' : 'Run whole gateway';
     }
   }
@@ -97,8 +98,10 @@
       });
       if (!response.ok) {
         const detail = await response.json().catch(() => null);
-        throw new Error(detail?.detail && typeof detail.detail === 'string'
+        const failure = new Error(detail?.detail && typeof detail.detail === 'string'
           ? detail.detail : `Gateway returned HTTP ${response.status}.`);
+        failure.status = response.status;
+        throw failure;
       }
       const data = await response.json().catch(() => null);
       if (mine !== generation) {       // Reset was clicked while this step ran: forget it
@@ -120,7 +123,7 @@
       status.textContent = 'Request failed';
       error.textContent = failure.message;
       error.hidden = false;
-      if (firstStep) {
+      if (firstStep || failure.status === 404) {
         runId = null;
         current = null;
         publish('failed');
@@ -177,7 +180,7 @@
   });
 
   runAllButton?.addEventListener('click', () => {
-    if (busy) return;
+    if (busy || current?.awaiting_fidelity_review) return;
     if (runId) {                     // part-way through a step-by-step run: run the rest of it
       runAll = true;
       return call(`${api}/${encodeURIComponent(runId)}/next`, { run_all: true }, false);
@@ -197,7 +200,7 @@
   });
   // The Next button runs the next page; the fidelity buttons answer a paused review.
   window.addEventListener('gateway-next', () => {
-    if (runId) {
+    if (runId && !current?.awaiting_fidelity_review) {
       runAll = false;
       return call(`${api}/${encodeURIComponent(runId)}/next`, {}, false);
     }

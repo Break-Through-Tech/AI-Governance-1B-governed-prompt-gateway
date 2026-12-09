@@ -6,6 +6,7 @@ that are not safe). `risk.backend` in config.yaml picks `model` (real) or `stub`
 used by tests). The models load on the first call, not at import time.
 """
 import importlib.util
+import math
 from functools import lru_cache
 from pathlib import Path
 
@@ -31,9 +32,18 @@ def _toxic_probability(text: str) -> float:
 
     p = _pipeline()
     with torch.no_grad():
-        enc = p.det_tokenizer([text], truncation=True, max_length=512, return_tensors="pt")
-        logits = p.det_model(**enc).logits
-    return float(torch.softmax(logits, dim=-1)[0, 1])
+        enc = p.det_tokenizer(text, truncation=True, max_length=512, stride=64, padding=True,
+                              return_overflowing_tokens=True, return_tensors="pt")
+        enc.pop("overflow_to_sample_mapping")
+        maximum = 0.0
+        for start in range(0, enc["input_ids"].shape[0], 8):
+            batch = {name: values[start:start + 8] for name, values in enc.items()}
+            logits = p.det_model(**batch).logits
+            score = float(torch.softmax(logits, dim=-1)[:, 1].max())
+            if not math.isfinite(score):
+                raise ValueError("invalid detector score")
+            maximum = max(maximum, score)
+    return maximum
 
 
 def label_for(score: float) -> str:
@@ -83,12 +93,27 @@ def _reason(backend: str, score: float, label: str, categories: list[str], cfg: 
 @safe_node("screen_risk", fallback=lambda s: {"risk_label": "redirect",
                                               "risk_categories": ["screening_unavailable"]})
 def screen_risk(state):
-    """Score the original prompt, label it with the config thresholds, and log one decision."""
+    """Score the original prompt against the configured thresholds."""
+    return _screen(state["original_prompt"])
+
+
+@safe_node("screen_model_prompt", fallback=lambda s: {"risk_label": "redirect",
+                                                     "risk_categories": ["screening_unavailable"]})
+def screen_model_prompt(state):
+    """Screen the changed prompt before any cache lookup or generation."""
+    out = _screen(state["prompt_for_model"])
+    out["risk_score"] = max(state["risk_score"], out["risk_score"])
+    return out
+
+
+def _screen(prompt):
     cfg = settings.get("risk")
     backend = cfg.get("backend", "stub")
     if backend not in SCORERS:
         raise ValueError(f"unknown risk.backend {backend!r}")
-    score, categories, extra = SCORERS[backend](state["original_prompt"], cfg)
+    score, categories, extra = SCORERS[backend](prompt, cfg)
+    if not math.isfinite(score):
+        raise ValueError("invalid risk score")
     label = label_for(score)
     return {
         "risk_label": label,

@@ -8,6 +8,7 @@ also fails, the original prompt is used (README §6).
 import math
 import re
 from collections import Counter
+from difflib import SequenceMatcher
 from functools import lru_cache
 
 from gateway import settings
@@ -166,18 +167,15 @@ def _cut(u, changes):
 
 
 def _apply_dedup(units, changes):
-    seen = []
+    seen = set()
     for u in units:
-        if u["removed"]:
+        line = u["text"].strip()
+        if u["removed"] or not line:
             continue
-        kw = set(keywords(u["text"]))
-        if len(kw) < 2:
-            continue
-        dup = any(len(kw & prev) / min(len(kw), len(prev)) >= 0.6 and min(len(kw), len(prev)) >= 3 for prev in seen)
-        if dup:
+        if line in seen:
             _cut(u, changes)
         else:
-            seen.append(kw)
+            seen.add(line)
 
 
 def question_unit(units):
@@ -267,12 +265,16 @@ def optimize_prompt(state):
 
 
 # ---------- node 5: verify_fidelity ----------
-_ENTITY = re.compile(r"(?:[A-Za-z]+-)?[A-Za-z$€£§#]*\d[\w$%.,/:#§-]*")
+_ENTITY = re.compile(r"(?:[A-Za-z]+-)?[A-Za-z$€£§#]*[+−-]?\d[\w$%.,/:#§-]*")
 
 
 def entities(text: str) -> set[str]:
     """Numbers, amounts, dates, section and policy IDs: anything that contains a digit."""
-    return {e.rstrip(".,:;-").lower() for e in _ENTITY.findall(text)}
+    return set(_numbers(text))
+
+
+def _numbers(text):
+    return [e.rstrip(".,:;-").lower() for e in _ENTITY.findall(text)]
 
 
 def _cosine(a: Counter, b: Counter) -> float:
@@ -307,56 +309,116 @@ def _nli_model(name: str):
     return model, labels["contradiction"], labels["entailment"]
 
 
-def _line_pairs(original: str, optimized: str, limit: int) -> list[tuple[str, str]]:
-    """Pair each optimized line with the original line it most likely came from (by content words).
+# These phrases express politeness, including the otherwise significant negations.
+_POLITENESS = re.compile(
+    r"\b(?:if (?:it is|it's) not too much trouble|if you don['’]t mind|I was just wondering)\b", I
+)
+_GREETING = re.compile(
+    r"(?:hi|hello|hey)(?: there)?[!,.]*|(?:thanks|thank you)"
+    r"(?: so much| very much| a lot)?(?: in advance)?[!.]*", I
+)
+_CONSTRAINT = re.compile(
+    r"\b(?:not|never|no|none|neither|nor|cannot|without|unless|except(?:ion|ions|ing)?|"
+    r"only|exclusively|solely|limited|limit(?:s)?|at least|at most|up to|more than|less than|"
+    r"must(?:n't)?|shall|should|always|require[ds]?|prohibit(?:ed|s)?|forbid(?:den|s)?|"
+    r"exclud(?:e[ds]?|ing)|exclusion[s]?|before|after|until|within|"
+    r"privacy|private|confidential(?:ity)?|personal|sensitive|redact(?:ed|ion)?|anonymi[sz]e)\b"
+    r"|\b[a-z]+n['’]t\b|[<>≤≥]", I
+)
+_BENIGN_REWRITE = (("prior to", "before"), ("whether or not", "whether"))
 
-    Optimizer techniques shorten or drop lines but never merge them, so each optimized line has one source.
-    Lines that are unchanged need no check.
-    """
-    sources = [u["text"].strip() for u in split_units(original) if u["text"].strip()]
-    source_words = [Counter(keywords(s)) for s in sources]
+
+def _constraints(text):
+    text = _POLITENESS.sub("", text.lower())
+    for before, after in _BENIGN_REWRITE:
+        text = text.replace(before, after)
+    return Counter(_CONSTRAINT.findall(text))
+
+
+def _line_pairs(original: str, optimized: str) -> list[tuple[str, str]]:
+    """Align sentence/list units in order, retaining omissions and additions."""
+    def units(text):
+        return [u["text"].strip() for u in split_units(text) if u["text"].strip()]
+
+    if original == optimized:
+        return []
+    sources, targets = units(original), units(optimized)
+    sources = [unit for unit in sources if unit in targets or not _GREETING.fullmatch(unit)]
     pairs = []
-    for unit in split_units(optimized):
-        line = unit["text"].strip()
-        if not line or line in sources:
+    for tag, i, j, k, l in SequenceMatcher(None, sources, targets).get_opcodes():
+        if tag == "equal":
             continue
-        words = Counter(keywords(line))
-        scores = [_cosine(words, w) for w in source_words]
-        best = max(range(len(sources)), key=scores.__getitem__) if sources else None
-        pairs.append((sources[best] if best is not None and scores[best] > 0 else original.strip(), line))
-    return pairs[:limit]
+        # The optimizer preserves order. Reserve exact matches first so a surviving
+        # unit cannot vouch for a different unit that disappeared.
+        pairs.extend(zip(sources[i:j], targets[k:l]))
+        pairs.extend((source, "") for source in sources[i + l - k:j]
+                     if source not in targets)
+        pairs.extend(("", target) for target in targets[k + j - i:l])
+    # Exact units can still have changed separators or an identical duplicate removed.
+    # Give such changes to the model rather than reporting a zero-pair pass.
+    return pairs or [(original, optimized)]
+
+
+def _structural_flags(pairs):
+    flags = []
+    for original, optimized in pairs:
+        if not original or not optimized:
+            issue = "added a sentence or line" if optimized else "omitted a sentence or instruction"
+        elif _numbers(original) != _numbers(optimized):
+            issue = "changed a numerical value or identifier"
+        elif _constraints(original) != _constraints(optimized):
+            issue = "changed a negation, restriction, or privacy requirement"
+        else:
+            continue
+        flags.append({"original": original, "optimized": optimized, "issue": issue})
+    return flags
 
 
 def nli_check(original: str, optimized: str) -> dict:
-    """Entailment between each optimized line and its original line, in both directions.
-
-    Fails if a line contradicts its original or says something the original doesn't (original ⇏ optimized).
-    "Loses detail" (optimized ⇏ original) is reported, and fails only with require_no_loss: the model
-    can't tell a harmless cut ("really really long" → "long") from a real one ("only" dropped).
-    """
+    """Check changed pairs in both directions and reject missing or unchecked content."""
     cfg = settings.get("optimizer")["fidelity"].get("nli") or {}
-    if not cfg.get("enabled"):
-        return {"nli_enabled": False, "nli_ok": True}
-    result = {"nli_enabled": True, "nli_model": cfg["model"], "min_entailment": cfg["min_entailment"],
-              "max_contradiction": cfg["max_contradiction"], "require_no_loss": cfg["require_no_loss"]}
-    pairs = _line_pairs(original, optimized, cfg["max_pairs"])
+    enabled = cfg.get("enabled", False)
+    pairs = _line_pairs(original, optimized)
+    flags = _structural_flags(pairs)
+    result = {"nli_enabled": enabled, "nli_ok": not flags, "nli_pairs_checked": 0,
+              "nli_flags": flags, "structural_fidelity_ok": not flags}
+    if enabled:
+        result.update(nli_model=cfg["model"], min_entailment=cfg["min_entailment"],
+                      max_contradiction=cfg["max_contradiction"], require_no_loss=cfg["require_no_loss"])
     if not optimized.strip():
-        return {**result, "nli_ok": False, "nli_pairs_checked": 0, "nli_flags": [],
+        return {**result, "nli_ok": False, "structural_fidelity_ok": False,
                 "nli_error": "the optimized prompt is empty"}
+    if not enabled:
+        return result
     if not pairs:
-        return {**result, "nli_ok": True, "nli_pairs_checked": 0, "nli_flags": [],
-                "nli_min_entailment": 1.0, "nli_max_contradiction": 0.0}
+        return result
+    if len(pairs) > cfg["max_pairs"]:
+        return {**result, "nli_ok": False, "nli_error": "too many changed units to verify"}
+    pairs = [(source, target) for source, target in pairs if source and target]
+    if not pairs:
+        return result
     try:
         model, contra, entail = _nli_model(cfg["model"])
-        scores = model.predict([(o, p) for o, p in pairs] + [(p, o) for o, p in pairs], apply_softmax=True)
+        batch = pairs + [(target, source) for source, target in pairs]
+        limit = getattr(model, "max_seq_length", None)
+        if limit:
+            left, right = zip(*batch)
+            lengths = model.tokenizer(list(left), list(right), truncation=False, return_length=True)["length"]
+            if max(lengths) > limit:
+                return {**result, "nli_ok": False, "nli_error": "a changed unit exceeds the model context limit"}
+        scores = model.predict(batch, apply_softmax=True)
+        if len(scores) != len(batch):
+            return {**result, "nli_ok": False, "nli_error": "NLI did not score every changed unit"}
     except Exception as error:   # model missing or failed to load: say so, don't guess
         return {**result, "nli_ok": False, "nli_pairs_checked": 0, "nli_flags": [],
                 "nli_error": f"NLI model unavailable: {type(error).__name__}"}
     forward, backward = scores[:len(pairs)], scores[len(pairs):]
-    flags, worst_entail, worst_contra = [], 1.0, 0.0
-    for (orig_line, opt_line), f, b in zip(pairs, forward, backward):
+    worst_entail, worst_contra = 1.0, 0.0
+    for (orig_line, opt_line), f, b in zip(pairs, forward, backward, strict=True):
         added, lost = float(f[entail]), float(b[entail])
         contradiction = max(float(f[contra]), float(b[contra]))
+        if not all(math.isfinite(score) for score in (added, lost, float(f[contra]), float(b[contra]))):
+            return {**result, "nli_ok": False, "nli_error": "NLI returned invalid scores"}
         worst_entail, worst_contra = min(worst_entail, added), max(worst_contra, contradiction)
         issue = ("contradicts the original" if contradiction >= cfg["max_contradiction"]
                  else "says something the original doesn't" if added < cfg["min_entailment"]
@@ -392,6 +454,7 @@ def check_fidelity(original: str, optimized: str) -> dict:
         "question_ok": not missing_q or not cfg["require_question_entities"],
         **nli_check(original, optimized),
     }
+    checks["override_allowed"] = checks["structural_fidelity_ok"] and not checks.get("nli_error")
     checks["passed"] = (checks["similarity_ok"] and checks["entity_recall_ok"] and checks["question_ok"]
                         and checks["nli_ok"])
     return checks
@@ -409,6 +472,13 @@ def verify_fidelity(state):
     original, optimized = state["original_prompt"], state["optimized_prompt"]
     checks = check_fidelity(original, optimized)
     out = {"fidelity_score": checks["similarity"], "fidelity_passed": checks["passed"], "fidelity_checks": checks}
+    choice = state.get("fidelity_choice")
+    original_tokens = state.get("original_tokens") or count_tokens(original)
+    if choice == "original":
+        out.update(prompt_for_model=original, model_input_tokens=original_tokens)
+        verdict = "user chose original prompt" if checks["passed"] else "fail → user chose original prompt"
+        return {**out, "decision_log": [decision(verdict, "explicit original prompt selection",
+                                                 **_summary(checks))]}
     if checks["passed"]:
         out.update(prompt_for_model=optimized, model_input_tokens=state["optimized_tokens"])
         return {**out, "decision_log": [decision("pass", "optimized prompt keeps the original meaning",
@@ -416,17 +486,13 @@ def verify_fidelity(state):
 
     failed = [name for name in ("similarity_ok", "entity_recall_ok", "question_ok", "nli_ok") if not checks[name]]
     reason = f"failed checks: {', '.join(failed)}"
-    original_tokens = state.get("original_tokens") or count_tokens(original)
     retry = state.get("optimization_attempts", 1) < settings.get("optimizer")["max_attempts"]
     if retry:
         out.update(optimizer_mode="safe", prompt_for_model=original, model_input_tokens=original_tokens)
         return {**out, "decision_log": [decision("fail → retry in safe mode", reason, **_summary(checks))]}
 
-    # No retries left. The user can review the failure and choose which prompt to send
-    # (fidelity_review / fidelity_choice, set by the dashboard); otherwise use the original.
-    choice = state.get("fidelity_choice")
-    if choice == "optimized":
-        out.update(prompt_for_model=optimized, model_input_tokens=state["optimized_tokens"])
+    if choice == "optimized" and checks["override_allowed"]:
+        out.update(prompt_for_model=optimized, model_input_tokens=state["optimized_tokens"], fidelity_override=True)
         return {**out, "decision_log": [decision("fail → user override: using optimized prompt",
                                                  f"{reason}; the user chose to continue with the optimized prompt",
                                                  user_override=True, **_summary(checks))]}
@@ -436,12 +502,17 @@ def verify_fidelity(state):
                                           f"{reason}; paused for the user to choose the optimized or original prompt",
                                           **_summary(checks))]}
     out.update(prompt_for_model=original, model_input_tokens=original_tokens)
-    verdict = "fail → user chose original prompt" if choice == "original" else "fail → using original prompt"
-    return {**out, "decision_log": [decision(verdict, reason, **_summary(checks))]}
+    if choice == "optimized":
+        reason += "; override unavailable because protected content changed or NLI did not complete"
+    return {**out, "decision_log": [decision("fail → using original prompt", reason, **_summary(checks))]}
 
 
 def _summary(checks):
     summary = {k: checks[k] for k in ("similarity", "entity_recall", "missing_entities", "missing_question_entities")}
     if checks.get("nli_enabled"):
-        summary.update(nli_ok=checks["nli_ok"], nli_flags=len(checks.get("nli_flags", [])))
+        summary.update(nli_ok=checks["nli_ok"], nli_flags=len(checks["nli_flags"]),
+                       nli_pairs_checked=checks["nli_pairs_checked"])
+    if checks.get("nli_error"):
+        summary["nli_error"] = checks["nli_error"]
+    summary["structural_fidelity_ok"] = checks["structural_fidelity_ok"]
     return summary
