@@ -1,25 +1,17 @@
 # Gateway Backend: LangGraph Framework
 
-> **Status.** All 10 nodes are wired. Intent and risk screening use trained models. Optimization,
-> fidelity checks, semantic caching, model routing, and audit are implemented. Generation is simulated.
-> This document is the contract every node owner builds against.
-> Change the README first, then the code.
+The gateway runs ten LangGraph nodes for safety screening, intent, prompt optimization,
+fidelity, semantic caching, routing, generation, and audit. Follow [RUN_DEMO.md](../RUN_DEMO.md)
+to install dependencies, start FastAPI, and run the regression tests.
 
-**Quick start** (from the repo root, Python 3.12+):
+From the repository root, run `python -m gateway.evals.risk_eval` to evaluate the risk screen
+or `python -m gateway.evals.cache_eval` to evaluate semantic cache matches. The evaluation
+sources and teammate results are in [gateway/evals](evals/).
 
 ```bash
-pip install -r gateway/requirements.txt
-python -m gateway.graph                       # run the UI's sample prompt and print the decision log
-python -m gateway.graph "Is hail damage covered?"
-python -m gateway.graph --json "..."          # full final state as JSON
-python -m gateway.graph --diagram             # Mermaid diagram of the compiled graph
-pytest gateway/tests                          # contract, path and optimizer tests
+python -m gateway.graph --json "Is hail damage covered?"
+python -m gateway.graph --diagram
 ```
-
-This folder will hold the backend of the Governed Prompt Gateway. Each step of the pipeline is a
-**LangGraph node**, and each decision about where a query goes next is an **edge**. The existing UI in
-`website/site/` stays as it is. It will call the graph through `website/server.py` instead of
-computing results in the browser.
 
 ---
 
@@ -56,7 +48,8 @@ flowchart TD
     verify_fidelity -- "fail, no retries" --> cache_lookup
     cache_lookup -- "hit" --> finalize_audit
     cache_lookup -- "miss" --> route_model
-    route_model --> generate_response
+    route_model -- "model chosen" --> generate_response
+    route_model -- "no eligible model" --> finalize_audit
     generate_response -- "ok" --> cache_store
     generate_response -- "error, fallback left" --> route_model
     generate_response -- "error, no fallback" --> finalize_audit
@@ -78,11 +71,11 @@ prompt continues to the cache. See §6.)
 | 3 | `handle_unsafe` | Risk screening | `risk_label`, `risk_categories` | `response`, `final_status` | Juee / Daniel |
 | 4 | `optimize_prompt` | Token optimizer | `original_prompt`, `optimizer_mode` | `optimized_prompt`, `optimized_tokens`, `techniques_applied`, `optimization_attempts` | **Riya Zingade** |
 | 5 | `verify_fidelity` | Token optimizer | `original_prompt`, `optimized_prompt` | `fidelity_score`, `fidelity_passed`, `fidelity_checks`, `optimizer_mode`, `prompt_for_model`, `model_input_tokens` | **Riya Zingade** |
-| 6 | `cache_lookup` | Semantic cache | `prompt_for_model` | `cache_hit`, `cache_similarity`, `response` (on hit) | Vanessa (wraps `toxicity-detection-api/cache.py`) |
+| 6 | `cache_lookup` | Semantic cache | `prompt_for_model` | `cache_hit`, `cache_similarity`, `response`, `response_source` (on hit), `local_inventory` (local mode) | Vanessa (wraps `toxicity-detection-api/cache.py`) |
 | 7 | `route_model` | Model routing | `intent`, `risk_score`, `model_input_tokens`, `failed_models` | `model_id`, `model_tier`, `cost_estimate` | Naivy |
-| 8 | `generate_response` | Overview | `prompt_for_model`, `model_id` | `response`, `output_tokens`, `generation_error`, `failed_models` | _TBD_ |
+| 8 | `generate_response` | Overview | `prompt_for_model`, `model_id` | `response`, `response_source`, `output_tokens`, `generation_error`, `failed_models` | _TBD_ |
 | 9 | `cache_store` | Semantic cache | `prompt_for_model`, `response` | _(writes to the cache store, not state)_ | Vanessa |
-| 10 | `finalize_audit` | Audit log | everything | `final_status`, `total_cost`, `tokens_saved`, `latency_ms` | _TBD_ (integration owner) |
+| 10 | `finalize_audit` | Audit log | everything | `final_status`, `total_cost`, `tokens_saved`, `latency_ms`, `response` (only when `failed`) | _TBD_ (integration owner) |
 
 **Workstreams (6):** intent · risk/safety · token optimization · caching · model routing · response + integration.
 One person can own more than one workstream, and a workstream can be shared. A workstream is a set of
@@ -110,21 +103,20 @@ related pipeline steps, not tied to one person.
   It sets `prompt_for_model`, the prompt every later node uses, and `model_input_tokens`.
   On the UI's sample prompt, full mode reaches −50% but context pruning drops the `Auto §9.4` line, so check 2
   fails. The retry in safe mode reaches −29% and passes.
-- **`cache_lookup` / `cache_store`**: use a process-local FAISS index by default. The semantic backend
-  embeds the original question and checks the original context, intent, numeric entities, and negation
-  markers before reusing an answer. Unknown intents require an exact question match. Lookup runs only
-  after risk screening, and only successful, safe responses are stored. The default similarity cutoff
-  is `0.90`. The `stub` backend uses normalized exact matches on `prompt_for_model` and keeps graph-path
-  tests independent of the encoder. Install CPU PyTorch before the gateway requirements for model-backed
-  runs. The encoder loads lazily and can download its weights on first use.
+- **`cache_lookup` / `cache_store`**: the default process-local FAISS cache embeds the original question.
+  Reuse requires matching context, intent, numeric entities, and negation markers. Unknown intents
+  require an exact question match. Lookup runs after risk screening, and only safe, successful
+  responses are stored. The default similarity cutoff is `0.90`. Generation modes use separate
+  cache scopes. Local reuse also requires a matching demo tier and installed model revisions.
 - **`route_model`**: picks the cheapest tier (Small / Medium / Large, using the model list in the UI) that
   meets the intent's complexity and risk requirements. It skips any model in
   `failed_models`.
   Takes the higher of the intent-required and risk-required tiers. Mapping and
   risk thresholds are proposed defaults awaiting team evaluation, node 2 handles
   blocking and redirection 
-- **`generate_response`**: calls the provider (Groq / OpenRouter / Google AI Studio), or returns a simulated
-  response when `config.simulate: true`, so the demo works offline.
+- **`generate_response`**: calls Groq, OpenRouter, or Google AI Studio in hosted mode and Ollama in local mode. The audit records
+  the requested provider model, attempts, and token counts when the provider reports them. The launcher
+  supports `--local`, `--live`, and `--simulate`. See [the demo setup](../RUN_DEMO.md) for model selection and credentials.
 - **`finalize_audit`**: always the last node, no matter which path the query took. It computes the totals
   the dashboard shows and closes the decision log.
 
@@ -172,19 +164,20 @@ class GatewayState(TypedDict, total=False):
 
     # 7. route_model
     model_id: str
-    model_tier: Literal["Small", "Medium", "Large"]
+    model_tier: Literal["Small", "Medium", "Large"] | None
     cost_estimate: float
     failed_models: Annotated[list[str], operator.add]
 
     # 8. generate_response
     response: str
+    response_source: dict                # original generation mode, provider, and model on cache hits too
     output_tokens: int
     generation_error: str | None
 
     # 10. finalize_audit
     final_status: Literal["answered", "cached", "blocked", "redirected", "failed"]
     tokens_saved: int
-    total_cost: float
+    total_cost: float | None             # estimated successful input cost, absent pricing gives None
     latency_ms: int
 
     # every node (append-only)
@@ -233,7 +226,8 @@ sign-off from every owner who reads it (see the "Reads" column in §3).
 | | | failed and no retries left | `cache_lookup` (with the original prompt) |
 | `cache_lookup` | `cache_hit` | `True` | `finalize_audit` |
 | | | `False` | `route_model` |
-| `route_model` | | always | `generate_response` |
+| `route_model` | `model_id` | a model was chosen | `generate_response` |
+| | | `model_id` is empty (no eligible model left, or routing crashed) | `finalize_audit` (skips generation) |
 | `generate_response` | `generation_error`, `failed_models` | no error | `cache_store` |
 | | | error and `len(failed_models) <= routing.max_model_fallbacks` | `route_model` (choose another model) |
 | | | error and no fallbacks left | `finalize_audit` |
@@ -258,7 +252,8 @@ There are two kinds of fallback. **Planned branches** are part of the graph (the
 |---|---|
 | Optimized prompt changed the meaning | Retry once in `safe` mode (no context pruning / article dropping). If it still fails, send the **original** prompt. We give up the token savings rather than risk a wrong answer. |
 | Risk classifier is unsure (score between the two thresholds) | `redirect`: the query goes to a human handoff, never to a model. |
-| Model call fails (rate limit, timeout, provider down) | Add the model to `failed_models` and go back to `route_model`, which picks the next-cheapest model that qualifies (same tier first, then one tier up). With `max_model_fallbacks: 2`, a query gets 3 tries in total, then `final_status = "failed"` and the user gets a polite error message. |
+| Model call fails (rate limit, timeout, provider down) | Add the model to `failed_models` and go back to `route_model`, which picks the next-cheapest model that qualifies (same tier first, then one tier up). With `max_model_fallbacks: 2`, a query gets 3 tries in total, then `final_status = "failed"` and the user gets the polite message in `audit.messages.failed`. |
+| No eligible model left (all qualifying models failed, or none has a provider key) | `route_model` returns an empty `model_id` and logs `no_eligible_model`. The query skips `generate_response`, so a failed model is never retried, and goes straight to `finalize_audit`: `final_status = "failed"`, and the user gets the message in `audit.messages.failed`. |
 | Cache hit | Skip routing and generation completely, at zero model cost. |
 
 ### Crash handling: fail closed for safety, fail open for savings
@@ -275,10 +270,10 @@ output** below, so a bug in one node never crashes the whole gateway.
 | `optimize_prompt` | `optimized_prompt = original_prompt` | **Fail open.** We lose the savings but the answer is unaffected. |
 | `verify_fidelity` | `fidelity_passed = False` → use the original prompt | If we can't confirm the meaning survived, we don't trust the compression. |
 | `cache_lookup` | `cache_hit = False` | A cache problem only costs money. |
-| `route_model` | `config.routing.default_model` | |
+| `route_model` | Empty `model_id` → skips generation → `finalize_audit` marks the query `failed` | Never fall back to a model that already failed. |
 | `generate_response` | `generation_error` set → model fallback branch | |
 | `cache_store` | skip (logged) | |
-| `finalize_audit` | minimal summary with `final_status` | |
+| `finalize_audit` | minimal summary with `final_status` (and the failure message if `failed`) | |
 
 ---
 
@@ -297,12 +292,12 @@ gateway/
 ├── nodes/
 │   ├── __init__.py        ← NODES: name → function, in pipeline order
 │   ├── _base.py           ← safe_node decorator, decision() log helper
-│   ├── intent.py          ← model-backed classify_intent
-│   ├── risk.py            ← model-backed screen_risk, handle_unsafe
+│   ├── intent.py          ← classify_intent                      fine-tuned RoBERTa
+│   ├── risk.py            ← screen_risk, handle_unsafe
 │   ├── optimizer.py       ← optimize_prompt, verify_fidelity      REAL
-│   ├── cache.py           ← cache_lookup, cache_store (FAISS or exact match)
+│   ├── cache.py           ← cache_lookup, cache_store             semantic by default
 │   ├── routing.py         ← route_model                           intent/risk-based selection + model fallback
-│   ├── generate.py        ← generate_response                     SIMULATED
+│   ├── generate.py        ← generate_response                     live provider or explicit simulation
 │   └── audit.py           ← finalize_audit                        REAL
 └── tests/
     ├── test_contract.py   ← every node (and its crash fallback) only writes fields it owns
@@ -310,8 +305,7 @@ gateway/
     └── test_optimizer.py  ← technique and fidelity unit tests
 ```
 
-Every stub returns fixed, plausible values, so the full graph runs end to end today. Each stub's docstring
-says what the real version needs to do. To replace a stub:
+When changing a node:
 
 1. Keep the function name, the `@safe_node(...)` decorator and the returned field names.
 2. Replace the body, and return exactly one `decision(...)` in `decision_log`.
@@ -321,15 +315,15 @@ says what the real version needs to do. To replace a stub:
 
 ### Connecting to the UI
 
-`website/server.py` gets one new endpoint:
+FastAPI serves the live dashboard and returns the final gateway state as JSON.
 
 ```
-POST /api/gateway/run   {"prompt": "..."}   ->   the final GatewayState as JSON
+POST /gateway/run   {"text": "..."}
 ```
 
-Each UI page reads its fields from that response (Risk screening ← `risk_*`, Token optimizer ←
-`optimized_*` / `techniques_applied` / `fidelity_*`, Semantic cache ← `cache_*`, Model routing ←
-`model_*` / `cost_estimate`, Audit log ← `decision_log`). The page layout and styles stay the same.
+The live panel renders the audit log and stage outputs from that response. Semantic cache misses
+include the best eligible similarity when one exists. The score is absent when there is no eligible
+entry or the cache fails.
 
 ---
 

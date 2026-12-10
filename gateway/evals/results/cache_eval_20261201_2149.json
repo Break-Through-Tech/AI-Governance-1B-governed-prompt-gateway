@@ -1,0 +1,628 @@
+{
+  "model": "sentence-transformers/all-MiniLM-L6-v2",
+  "configured_threshold": 0.9,
+  "rows": [
+    {
+      "a": "Does my policy cover hail damage?",
+      "b": "Is hail damage covered by my policy?",
+      "should_hit": true,
+      "embedding_similarity": 0.9551766514778137,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.955176591873169
+    },
+    {
+      "a": "Is water damage from a burst pipe covered?",
+      "b": "Does my home insurance cover a pipe that bursts?",
+      "should_hit": true,
+      "embedding_similarity": 0.6896477937698364,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "How do I file a claim?",
+      "b": "What are the steps to submit a claim?",
+      "should_hit": true,
+      "embedding_similarity": 0.8792365193367004,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.8792365789413452
+    },
+    {
+      "a": "How long do I have to file a claim?",
+      "b": "What is the deadline for filing a claim?",
+      "should_hit": true,
+      "embedding_similarity": 0.8175389170646667,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.8175389766693115
+    },
+    {
+      "a": "Can I change my mailing address?",
+      "b": "How do I update my mailing address?",
+      "should_hit": true,
+      "embedding_similarity": 0.770054042339325,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Is roadside assistance included in my auto policy?",
+      "b": "Does my auto policy come with roadside assistance?",
+      "should_hit": true,
+      "embedding_similarity": 0.9630205631256104,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.9630205631256104
+    },
+    {
+      "a": "What is my deductible?",
+      "b": "How much is my deductible?",
+      "should_hit": true,
+      "embedding_similarity": 0.8893959522247314,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.8893959522247314
+    },
+    {
+      "a": "Does my policy cover theft of personal items?",
+      "b": "Are stolen belongings covered under my policy?",
+      "should_hit": true,
+      "embedding_similarity": 0.8338079452514648,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.8338079452514648
+    },
+    {
+      "a": "How do I cancel my policy?",
+      "b": "What is the process to cancel my policy?",
+      "should_hit": true,
+      "embedding_similarity": 0.9553225636482239,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.9553225040435791
+    },
+    {
+      "a": "Is fire damage covered?",
+      "b": "Does my policy cover damage from a fire?",
+      "should_hit": true,
+      "embedding_similarity": 0.8013724088668823,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Can I add a driver to my auto policy?",
+      "b": "How do I add another driver to my auto insurance?",
+      "should_hit": true,
+      "embedding_similarity": 0.7737797498703003,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "When is my premium due?",
+      "b": "What is the due date for my premium payment?",
+      "should_hit": true,
+      "embedding_similarity": 0.8835856914520264,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Does my home policy cover wind damage?",
+      "b": "Is damage from wind covered by my homeowners policy?",
+      "should_hit": true,
+      "embedding_similarity": 0.9067387580871582,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.9067386984825134
+    },
+    {
+      "a": "How do I get a copy of my policy documents?",
+      "b": "Where can I download my policy documents?",
+      "should_hit": true,
+      "embedding_similarity": 0.8983843326568604,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Is a rental car covered after an accident?",
+      "b": "Does my policy pay for a rental car after a crash?",
+      "should_hit": true,
+      "embedding_similarity": 0.7811048030853271,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Is flood damage covered?",
+      "b": "Is a burst pipe covered?",
+      "should_hit": false,
+      "embedding_similarity": 0.5216224193572998,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Is hail covered?",
+      "b": "Is hail not covered?",
+      "should_hit": false,
+      "embedding_similarity": 0.9831182956695557,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Is hail covered up to $500?",
+      "b": "Is hail covered?",
+      "should_hit": false,
+      "embedding_similarity": 0.8257992267608643,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "How do I file a claim?",
+      "b": "How do I cancel my policy?",
+      "should_hit": false,
+      "embedding_similarity": 0.31906858086586,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "What is my deductible?",
+      "b": "What is my premium?",
+      "should_hit": false,
+      "embedding_similarity": 0.43700751662254333,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Does my auto policy cover theft?",
+      "b": "Does my home policy cover theft?",
+      "should_hit": false,
+      "embedding_similarity": 0.8577749729156494,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.857775092124939
+    },
+    {
+      "a": "How long do I have to file a claim?",
+      "b": "How long does a claim take to be paid?",
+      "should_hit": false,
+      "embedding_similarity": 0.7905192971229553,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Can I add a driver to my policy?",
+      "b": "Can I remove a driver from my policy?",
+      "should_hit": false,
+      "embedding_similarity": 0.8256748914718628,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.8256748914718628
+    },
+    {
+      "a": "Is earthquake damage covered?",
+      "b": "Is fire damage covered?",
+      "should_hit": false,
+      "embedding_similarity": 0.6286540627479553,
+      "stored": true,
+      "guards_allow": true,
+      "gateway_similarity": 0.6286541223526001
+    },
+    {
+      "a": "How do I update my mailing address?",
+      "b": "How do I update my email address?",
+      "should_hit": false,
+      "embedding_similarity": 0.915793776512146,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Is roadside assistance included?",
+      "b": "Is rental car coverage included?",
+      "should_hit": false,
+      "embedding_similarity": 0.47968941926956177,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "When is my premium due?",
+      "b": "When does my policy expire?",
+      "should_hit": false,
+      "embedding_similarity": 0.45703133940696716,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Does my policy cover hail?",
+      "b": "What is the weather forecast for tomorrow?",
+      "should_hit": false,
+      "embedding_similarity": 0.2045625001192093,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "How do I pay my bill online?",
+      "b": "How do I file a claim online?",
+      "should_hit": false,
+      "embedding_similarity": 0.43435364961624146,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    },
+    {
+      "a": "Does my policy cover water damage from a burst pipe?",
+      "b": "Does my policy cover water damage from rising floodwater?",
+      "should_hit": false,
+      "embedding_similarity": 0.7910396456718445,
+      "stored": true,
+      "guards_allow": false,
+      "gateway_similarity": 0.0
+    }
+  ],
+  "sweep": [
+    {
+      "threshold": 0.5,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 9,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.51,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 9,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.52,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 9,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.53,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.54,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.55,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.56,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.57,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.58,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.59,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.6,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.61,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.62,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 8,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 3
+    },
+    {
+      "threshold": 0.63,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.64,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.65,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.66,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.67,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.68,
+      "embedding_hits": 15,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.69,
+      "embedding_hits": 14,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.7,
+      "embedding_hits": 14,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.71,
+      "embedding_hits": 14,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.72,
+      "embedding_hits": 14,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.73,
+      "embedding_hits": 14,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.74,
+      "embedding_hits": 14,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.75,
+      "embedding_hits": 14,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.76,
+      "embedding_hits": 14,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.77,
+      "embedding_hits": 14,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.78,
+      "embedding_hits": 12,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.79,
+      "embedding_hits": 11,
+      "embedding_wrong_hits": 7,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.8,
+      "embedding_hits": 11,
+      "embedding_wrong_hits": 5,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.81,
+      "embedding_hits": 10,
+      "embedding_wrong_hits": 5,
+      "gateway_hits": 8,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.82,
+      "embedding_hits": 9,
+      "embedding_wrong_hits": 5,
+      "gateway_hits": 7,
+      "gateway_wrong_hits": 2
+    },
+    {
+      "threshold": 0.83,
+      "embedding_hits": 9,
+      "embedding_wrong_hits": 3,
+      "gateway_hits": 7,
+      "gateway_wrong_hits": 1
+    },
+    {
+      "threshold": 0.84,
+      "embedding_hits": 8,
+      "embedding_wrong_hits": 3,
+      "gateway_hits": 6,
+      "gateway_wrong_hits": 1
+    },
+    {
+      "threshold": 0.85,
+      "embedding_hits": 8,
+      "embedding_wrong_hits": 3,
+      "gateway_hits": 6,
+      "gateway_wrong_hits": 1
+    },
+    {
+      "threshold": 0.86,
+      "embedding_hits": 8,
+      "embedding_wrong_hits": 2,
+      "gateway_hits": 6,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.87,
+      "embedding_hits": 8,
+      "embedding_wrong_hits": 2,
+      "gateway_hits": 6,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.88,
+      "embedding_hits": 7,
+      "embedding_wrong_hits": 2,
+      "gateway_hits": 5,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.89,
+      "embedding_hits": 5,
+      "embedding_wrong_hits": 2,
+      "gateway_hits": 4,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.9,
+      "embedding_hits": 4,
+      "embedding_wrong_hits": 2,
+      "gateway_hits": 4,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.91,
+      "embedding_hits": 3,
+      "embedding_wrong_hits": 2,
+      "gateway_hits": 3,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.92,
+      "embedding_hits": 3,
+      "embedding_wrong_hits": 1,
+      "gateway_hits": 3,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.93,
+      "embedding_hits": 3,
+      "embedding_wrong_hits": 1,
+      "gateway_hits": 3,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.94,
+      "embedding_hits": 3,
+      "embedding_wrong_hits": 1,
+      "gateway_hits": 3,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.95,
+      "embedding_hits": 3,
+      "embedding_wrong_hits": 1,
+      "gateway_hits": 3,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.96,
+      "embedding_hits": 1,
+      "embedding_wrong_hits": 1,
+      "gateway_hits": 1,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.97,
+      "embedding_hits": 0,
+      "embedding_wrong_hits": 1,
+      "gateway_hits": 0,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.98,
+      "embedding_hits": 0,
+      "embedding_wrong_hits": 1,
+      "gateway_hits": 0,
+      "gateway_wrong_hits": 0
+    },
+    {
+      "threshold": 0.99,
+      "embedding_hits": 0,
+      "embedding_wrong_hits": 0,
+      "gateway_hits": 0,
+      "gateway_wrong_hits": 0
+    }
+  ]
+}

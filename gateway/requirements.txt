@@ -1,18 +1,13 @@
-# Gateway backend. Install from the repo root:  pip install -r gateway/requirements.txt
-langgraph>=1.2,<2
-pyyaml>=6.0
-pytest>=9.0
+# Install PyTorch 2.15.0 first, using the platform-specific index in RUN_DEMO.md.
+# The installed 2.15.0 or 2.15.0+cpu build satisfies sentence-transformers.
+-r ../toxicity-detection-api/requirements.txt
+langgraph==1.2.20
+pyyaml==6.0.3
 
-# Needed when risk.backend: model (the default in config.yaml). Tests use the stub and don't need these.
-# Install torch first, CPU-only:  pip install torch --index-url https://download.pytorch.org/whl/cpu
-transformers==5.19.0
-huggingface_hub==1.33.0
-scikit-learn==1.6.1
-joblib==1.6.0
-sentence-transformers
-faiss-cpu
+# Offline regression tests and FastAPI TestClient.
+pytest==9.2.0
+httpx==0.28.1
 
-# Optional, only when switched on in config.yaml:
-#   optimizer.token_counter: spacy                    -> spacy>=3.8,<3.9 (already in the root requirements.txt)
-#   optimizer.token_counter: hf:<repo>                -> tokenizers
-#   node 1 (classify_intent) with its real model     -> torch, transformers  (the tests use a stand-in)
+# Optional optimizer counters are configured in config.yaml.
+# The spaCy counter uses the spaCy dependency in the root requirements.txt.
+# The Hugging Face counter uses tokenizers from the model dependencies.

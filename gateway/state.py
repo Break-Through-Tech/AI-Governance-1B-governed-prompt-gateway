@@ -39,23 +39,25 @@ class GatewayState(TypedDict, total=False):
 
     # 6, 9. cache_lookup / cache_store
     cache_hit: bool
-    cache_similarity: float
+    cache_similarity: float             # absent if no eligible cache comparison took place
+    local_inventory: dict               # request-local Ollama model tags/digests or a sanitized error
 
     # 7. route_model
     model_id: str
-    model_tier: Literal["Small", "Medium", "Large"]
+    model_tier: Literal["Small", "Medium", "Large"] | None
     cost_estimate: float
     failed_models: Annotated[list[str], operator.add]
 
     # 8. generate_response
     response: str
+    response_source: dict                # original generation mode, provider, and model on cache hits too
     output_tokens: int
     generation_error: str | None
 
     # 10. finalize_audit
     final_status: Literal["answered", "cached", "blocked", "redirected", "failed"]
     tokens_saved: int
-    total_cost: float
+    total_cost: float | None             # estimated successful input cost, absent pricing gives None
     latency_ms: int
 
     # every node (append-only)
@@ -75,9 +77,9 @@ WRITES: dict[str, set[str]] = {
                         "optimization_attempts", "optimizer_mode"},
     "verify_fidelity": {"fidelity_score", "fidelity_passed", "fidelity_checks", "optimizer_mode",
                         "prompt_for_model", "model_input_tokens"},
-    "cache_lookup": {"cache_hit", "cache_similarity", "response"},
+    "cache_lookup": {"cache_hit", "cache_similarity", "response", "response_source", "local_inventory"},
     "route_model": {"model_id", "model_tier", "cost_estimate"},
-    "generate_response": {"response", "output_tokens", "generation_error", "failed_models"},
+    "generate_response": {"response", "response_source", "output_tokens", "generation_error", "failed_models"},
     "cache_store": set(),
-    "finalize_audit": {"final_status", "tokens_saved", "total_cost", "latency_ms"},
+    "finalize_audit": {"final_status", "tokens_saved", "total_cost", "latency_ms", "response"},
 }

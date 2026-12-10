@@ -1,4 +1,4 @@
-﻿# Governed Prompt Gateway | Break Through Tech AI Studio
+﻿# Governed Prompt Gateway | Break Through Tech Fall AI Studio
 
 **Team AI Governance 1B · Fall 2026 · Host organization listed as “Other” in the [challenge brief](Challenge-Project-Overview.md)**
 

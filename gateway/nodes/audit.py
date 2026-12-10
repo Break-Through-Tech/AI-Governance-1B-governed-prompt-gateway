@@ -4,6 +4,7 @@ Always the last node. Works out the final status and the totals the dashboard sh
 """
 import time
 
+from gateway import settings
 from gateway.nodes._base import decision, safe_node
 
 
@@ -25,12 +26,23 @@ def _latency(state) -> int:
 @safe_node("finalize_audit", fallback=lambda s: {"final_status": final_status(s), "latency_ms": _latency(s)})
 def finalize_audit(state):
     status = final_status(state)
-    sent_to_model = status in ("answered", "failed")
+    live_generation = next((
+        e["metrics"]
+        for e in reversed(state.get("decision_log", []))
+        if e["node"] == "generate_response" and e["decision"] == "ok"
+        and e["metrics"].get("simulated") is False
+    ), None) if status == "answered" else None
     orig, used = state.get("original_tokens"), state.get("model_input_tokens")
     tokens_saved = orig - used if orig is not None and used is not None and status != "blocked" else 0
-    total_cost = state.get("cost_estimate", 0.0) if sent_to_model else 0.0
+    total_cost = 0.0
+    if live_generation is not None:
+        route = next((e for e in reversed(state["decision_log"]) if e["node"] == "route_model"), {})
+        price = route.get("metrics", {}).get("input_price_per_million")
+        prompt_tokens = live_generation.get("prompt_tokens", used)
+        total_cost = (round(prompt_tokens * price / 1_000_000, 8)
+                      if price is not None and prompt_tokens is not None else None)
     latency = _latency(state)
-    return {
+    result = {
         "final_status": status,
         "tokens_saved": tokens_saved,
         "total_cost": total_cost,
@@ -39,3 +51,9 @@ def finalize_audit(state):
                                   tokens_saved=tokens_saved, total_cost=total_cost,
                                   errors=len(state.get("errors", [])))],
     }
+
+    # message if query failed
+    if status == "failed":
+        result["response"] = settings.get("audit")["messages"]["failed"]
+
+    return result
