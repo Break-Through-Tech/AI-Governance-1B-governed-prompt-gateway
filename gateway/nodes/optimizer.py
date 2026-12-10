@@ -244,12 +244,26 @@ def _optimize_fallback(state):
             "techniques_applied": [], "optimization_attempts": state.get("optimization_attempts", 0) + 1}
 
 
+def techniques_for(mode: str, chosen) -> list[str]:
+    """Techniques to run in this mode. `chosen` is the user's pick (None = the config preset).
+
+    A safe-mode retry keeps the user's pick minus the techniques marked risky."""
+    if chosen is None:
+        return list(settings.get("optimizer")["techniques"][mode])
+    unknown = set(chosen) - set(TECHNIQUE_IDS)
+    if unknown:
+        raise ValueError(f"unknown optimizer techniques: {sorted(unknown)}")
+    risky = {t["id"] for t in TECHNIQUES if t["risk"]}
+    return [t for t in TECHNIQUE_IDS if t in chosen and not (mode == "safe" and t in risky)]
+
+
 @safe_node("optimize_prompt", fallback=_optimize_fallback)
 def optimize_prompt(state):
-    cfg = settings.get("optimizer")
     mode = state.get("optimizer_mode", "full")
     original = state["original_prompt"]
-    optimized, steps = optimize_text(original, cfg["techniques"][mode])
+    chosen = state.get("techniques")
+    selected = techniques_for(mode, chosen)
+    optimized, steps = optimize_text(original, selected)
     before = state.get("original_tokens") or count_tokens(original)
     after = count_tokens(optimized)
     pct = round((before - after) / before * 100, 1) if before else 0.0
@@ -260,8 +274,10 @@ def optimize_prompt(state):
         "optimized_tokens": after,
         "techniques_applied": steps,
         "optimization_attempts": state.get("optimization_attempts", 0) + 1,
-        "decision_log": [decision(f"{mode} mode", f"{before} → {after} tokens (−{pct}%)",
+        "decision_log": [decision(f"{mode} mode", f"{before} → {after} tokens (−{pct}%)"
+                                  + ("; techniques chosen by the user" if chosen is not None else ""),
                                   tokens_before=before, tokens_after=after, reduction_pct=pct,
+                                  techniques_selected=selected, user_selected=chosen is not None,
                                   techniques_with_changes=used)],
     }
 
@@ -299,6 +315,77 @@ def similarity(original: str, optimized: str) -> float:
     raise ValueError(f"unknown similarity_backend: {cfg['similarity_backend']!r}")
 
 
+@lru_cache(maxsize=1)
+def _nli_model(name: str):
+    from sentence_transformers import CrossEncoder
+    model = CrossEncoder(name)
+    labels = {label.lower(): i for i, label in model.model.config.id2label.items()}
+    return model, labels["contradiction"], labels["entailment"]
+
+
+def _line_pairs(original: str, optimized: str, limit: int) -> list[tuple[str, str]]:
+    """Pair each optimized line with the original line it most likely came from (by content words).
+
+    Optimizer techniques shorten or drop lines but never merge them, so each optimized line has one source.
+    Lines that are unchanged need no check.
+    """
+    sources = [u["text"].strip() for u in split_units(original) if u["text"].strip()]
+    source_words = [Counter(keywords(s)) for s in sources]
+    pairs = []
+    for unit in split_units(optimized):
+        line = unit["text"].strip()
+        if not line or line in sources:
+            continue
+        words = Counter(keywords(line))
+        scores = [_cosine(words, w) for w in source_words]
+        best = max(range(len(sources)), key=scores.__getitem__) if sources else None
+        pairs.append((sources[best] if best is not None and scores[best] > 0 else original.strip(), line))
+    return pairs[:limit]
+
+
+def nli_check(original: str, optimized: str) -> dict:
+    """Entailment between each optimized line and its original line, in both directions.
+
+    Fails if a line contradicts its original or says something the original doesn't (original ⇏ optimized).
+    "Loses detail" (optimized ⇏ original) is reported, and fails only with require_no_loss: the model
+    can't tell a harmless cut ("really really long" → "long") from a real one ("only" dropped).
+    """
+    cfg = settings.get("optimizer")["fidelity"].get("nli") or {}
+    if not cfg.get("enabled"):
+        return {"nli_enabled": False, "nli_ok": True}
+    result = {"nli_enabled": True, "nli_model": cfg["model"], "min_entailment": cfg["min_entailment"],
+              "max_contradiction": cfg["max_contradiction"], "require_no_loss": cfg["require_no_loss"]}
+    pairs = _line_pairs(original, optimized, cfg["max_pairs"])
+    if not optimized.strip():
+        return {**result, "nli_ok": False, "nli_pairs_checked": 0, "nli_flags": [],
+                "nli_error": "the optimized prompt is empty"}
+    if not pairs:
+        return {**result, "nli_ok": True, "nli_pairs_checked": 0, "nli_flags": [],
+                "nli_min_entailment": 1.0, "nli_max_contradiction": 0.0}
+    try:
+        model, contra, entail = _nli_model(cfg["model"])
+        scores = model.predict([(o, p) for o, p in pairs] + [(p, o) for o, p in pairs], apply_softmax=True)
+    except Exception as error:   # model missing or failed to load: say so, don't guess
+        return {**result, "nli_ok": False, "nli_pairs_checked": 0, "nli_flags": [],
+                "nli_error": f"NLI model unavailable: {type(error).__name__}"}
+    forward, backward = scores[:len(pairs)], scores[len(pairs):]
+    flags, worst_entail, worst_contra = [], 1.0, 0.0
+    for (orig_line, opt_line), f, b in zip(pairs, forward, backward):
+        added, lost = float(f[entail]), float(b[entail])
+        contradiction = max(float(f[contra]), float(b[contra]))
+        worst_entail, worst_contra = min(worst_entail, added), max(worst_contra, contradiction)
+        issue = ("contradicts the original" if contradiction >= cfg["max_contradiction"]
+                 else "says something the original doesn't" if added < cfg["min_entailment"]
+                 else "loses detail" if lost < cfg["min_entailment"] else None)
+        if issue:
+            flags.append({"original": orig_line, "optimized": opt_line, "issue": issue,
+                          "entailment": round(added, 3), "reverse_entailment": round(lost, 3),
+                          "contradiction": round(contradiction, 3)})
+    failing = [f for f in flags if f["issue"] != "loses detail" or cfg["require_no_loss"]]
+    return {**result, "nli_ok": not failing, "nli_pairs_checked": len(pairs), "nli_flags": flags,
+            "nli_min_entailment": round(worst_entail, 3), "nli_max_contradiction": round(worst_contra, 3)}
+
+
 def check_fidelity(original: str, optimized: str) -> dict:
     """Run every fidelity check. `passed` is True only if all of them pass."""
     cfg = settings.get("optimizer")["fidelity"]
@@ -311,14 +398,18 @@ def check_fidelity(original: str, optimized: str) -> dict:
     checks = {
         "similarity": sim,
         "similarity_backend": cfg["similarity_backend"],
+        "min_similarity": cfg["min_similarity"],
         "similarity_ok": sim >= cfg["min_similarity"],
         "entity_recall": recall,
         "missing_entities": missing,
+        "min_entity_recall": cfg["min_entity_recall"],
         "entity_recall_ok": recall >= cfg["min_entity_recall"],
         "missing_question_entities": missing_q,
         "question_ok": not missing_q or not cfg["require_question_entities"],
+        **nli_check(original, optimized),
     }
-    checks["passed"] = checks["similarity_ok"] and checks["entity_recall_ok"] and checks["question_ok"]
+    checks["passed"] = (checks["similarity_ok"] and checks["entity_recall_ok"] and checks["question_ok"]
+                        and checks["nli_ok"])
     return checks
 
 
@@ -339,15 +430,34 @@ def verify_fidelity(state):
         return {**out, "decision_log": [decision("pass", "optimized prompt keeps the original meaning",
                                                  **_summary(checks))]}
 
-    failed = [name for name in ("similarity_ok", "entity_recall_ok", "question_ok") if not checks[name]]
-    out.update(prompt_for_model=original,
-               model_input_tokens=state.get("original_tokens") or count_tokens(original))
+    failed = [name for name in ("similarity_ok", "entity_recall_ok", "question_ok", "nli_ok") if not checks[name]]
+    reason = f"failed checks: {', '.join(failed)}"
+    original_tokens = state.get("original_tokens") or count_tokens(original)
     retry = state.get("optimization_attempts", 1) < settings.get("optimizer")["max_attempts"]
     if retry:
-        out["optimizer_mode"] = "safe"
-    verdict = "fail → retry in safe mode" if retry else "fail → using original prompt"
-    return {**out, "decision_log": [decision(verdict, f"failed checks: {', '.join(failed)}", **_summary(checks))]}
+        out.update(optimizer_mode="safe", prompt_for_model=original, model_input_tokens=original_tokens)
+        return {**out, "decision_log": [decision("fail → retry in safe mode", reason, **_summary(checks))]}
+
+    # No retries left. The user can review the failure and choose which prompt to send
+    # (fidelity_review / fidelity_choice, set by the dashboard); otherwise use the original.
+    choice = state.get("fidelity_choice")
+    if choice == "optimized":
+        out.update(prompt_for_model=optimized, model_input_tokens=state["optimized_tokens"])
+        return {**out, "decision_log": [decision("fail → user override: using optimized prompt",
+                                                 f"{reason}; the user chose to continue with the optimized prompt",
+                                                 user_override=True, **_summary(checks))]}
+    if choice is None and state.get("fidelity_review"):
+        return {**out, "awaiting_fidelity_review": True,
+                "decision_log": [decision("fail → awaiting user review",
+                                          f"{reason}; paused for the user to choose the optimized or original prompt",
+                                          **_summary(checks))]}
+    out.update(prompt_for_model=original, model_input_tokens=original_tokens)
+    verdict = "fail → user chose original prompt" if choice == "original" else "fail → using original prompt"
+    return {**out, "decision_log": [decision(verdict, reason, **_summary(checks))]}
 
 
 def _summary(checks):
-    return {k: checks[k] for k in ("similarity", "entity_recall", "missing_entities", "missing_question_entities")}
+    summary = {k: checks[k] for k in ("similarity", "entity_recall", "missing_entities", "missing_question_entities")}
+    if checks.get("nli_enabled"):
+        summary.update(nli_ok=checks["nli_ok"], nli_flags=len(checks.get("nli_flags", [])))
+    return summary

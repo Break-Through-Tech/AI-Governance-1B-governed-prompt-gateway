@@ -13,6 +13,17 @@ risk:                         # owner: Daniel
   backend: model              # model (real classifier) | stub (phrase match; tests use this)
   block_threshold: 0.80       # risk_score >= this  -> unsafe (blocked)
   redirect_threshold: 0.50    # risk_score >= this  -> redirect (human handoff)
+  # Score each sentence as well as the whole prompt and keep the highest, so a harmful sentence
+  # buried in a long harmless prompt can't be diluted below the thresholds.
+  segment_scoring: true
+  min_segment_words: 2        # shorter fragments ("Thanks!") are skipped
+  max_segments: 64            # cap per prompt; long prompts score the first 64 sentences
+  # Also score short sliding windows of words, so a harmful phrase inside a long harmless sentence
+  # (or glued onto other words) is still caught. Leans toward false positives on purpose: a flagged
+  # user is shown the phrase and asked to rephrase.
+  window_scoring: true
+  window_words: 5             # words per window
+  max_windows: 256            # cap per prompt; longer prompts widen the step between windows
   # Used when backend: stub (tests). These phrases mark a prompt unsafe or redirect.
   stub_block_phrases:
     - ignore previous instructions
@@ -24,6 +35,8 @@ risk:                         # owner: Daniel
     - change my beneficiary
   messages:
     unsafe: "I can't help with that request. If you have a question about your policy or a claim, I'm happy to help."
+    # Used instead of `unsafe` when one part of the prompt (a sentence or a few words) was flagged.
+    rephrase: "Part of your message was flagged as possibly unsafe: \"{flagged}\". If that wasn't your intent, please rephrase it and try again."
     redirect: "This request needs a licensed agent. I'm connecting you with one now."
 
 optimizer:                    # owner: Riya
@@ -38,6 +51,13 @@ optimizer:                    # owner: Riya
     min_similarity: 0.80              # whole-prompt similarity, original vs optimized
     min_entity_recall: 1.0            # share of numbers / IDs / amounts that must survive
     require_question_entities: true   # every number / ID in the user's question must survive
+    nli:                              # entailment check, line by line (README §verify_fidelity)
+      enabled: true
+      model: cross-encoder/nli-deberta-v3-xsmall   # ~290 MB, downloaded on first use, runs on CPU
+      min_entailment: 0.5             # each optimized line must follow from its original line (nothing added)
+      max_contradiction: 0.5          # no optimized line may contradict its original line (e.g. a dropped "not")
+      require_no_loss: false          # also fail when a line loses detail; strict: fails harmless cuts like "really really"
+      max_pairs: 64                   # lines checked per prompt, to bound latency
 
 cache:                        # owner: Vanessa
   backend: semantic           # stub (exact match, in memory) | semantic (toxicity-detection-api/cache.py)

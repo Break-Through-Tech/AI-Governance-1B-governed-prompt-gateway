@@ -31,3 +31,117 @@
 .answer-table { overflow-x: auto; }
 .answer-table table { border-collapse: collapse; width: 100%; }
 .answer-table :is(th, td) { border: 1px solid #41465b; padding: 0.4rem 0.6rem; text-align: left; }
+
+
+/* ---------- colour: one accent per pipeline step, and per fidelity check ----------
+   Mint (--accent) still means completed/passed, orange failed, yellow needs attention.
+   The other hues only decorate, so they never compete with those status colours. */
+:root {
+  --sky: #8EC5F2;
+  --rose: #F0A3BC;
+  --aqua: #84D3DB;
+  --lilac: #B9A7F2;
+}
+.stage-scope { display: contents; --hue: var(--accent); }
+.stage-scope[data-stage="risk"] { --hue: var(--rose); }
+.stage-scope[data-stage="optimizer"] { --hue: var(--sky); }
+.stage-scope[data-stage="cache"] { --hue: var(--aqua); }
+.stage-scope[data-stage="routing"] { --hue: var(--lilac); }
+
+.stage-scope .crumbs span:last-child { color: var(--hue); }
+.stage-scope h1 { display: flex; align-items: center; gap: 12px; }
+.stage-scope h1::before {
+  content: ""; width: 4px; height: 0.9em; border-radius: 2px; background: var(--hue);
+}
+.stage-scope .title svg { color: var(--hue); }
+.stage-scope .stat { border-top: 2px solid color-mix(in srgb, var(--hue) 70%, transparent); }
+.stage-scope .stat-val { color: color-mix(in srgb, var(--hue) 35%, var(--text)); }
+.stage-scope .panel-fill { background: linear-gradient(180deg, color-mix(in srgb, var(--hue) 4%, var(--panel)), var(--panel) 120px); }
+
+/* Status badges: tinted fill so they read at a glance. */
+.pill.st-in { background: rgba(159, 217, 184, 0.10); }
+.pill.st-low { background: rgba(242, 166, 90, 0.12); }
+.pill.st-high { background: rgba(242, 195, 90, 0.11); }
+
+/* Fidelity verification */
+.fc-sky { --c: var(--sky); }
+.fc-rose { --c: var(--rose); }
+.fc-aqua { --c: var(--aqua); }
+.fc-lilac { --c: var(--lilac); }
+.fsection { font: 500 11px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+
+.fresult { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line-2); }
+.fresult.st-in { background: rgba(159, 217, 184, 0.06); border-color: #2F4A3B; }
+.fresult.st-low { background: rgba(242, 166, 90, 0.07); border-color: #4D3A26; }
+.fresult.st-high { background: rgba(242, 195, 90, 0.06); border-color: #4D4226; }
+.fresult-text { font-size: 13.5px; color: var(--text-2); }
+
+.fchecks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 10px; }
+.fcheck {
+  display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--c) 22%, var(--line));
+  border-top: 3px solid var(--c);
+  background: color-mix(in srgb, var(--c) 6%, var(--inset));
+}
+.fcheck.is-fail { border-color: #4D3A26; border-top-color: var(--c); box-shadow: inset 0 0 0 1px rgba(242, 166, 90, 0.25); }
+.fcheck-head { display: flex; align-items: center; gap: 8px; }
+.fcheck-name { flex: 1; font-size: 13px; font-weight: 500; color: var(--text-2); }
+.fcheck-head .pill { font-size: 11px; padding: 4px 7px; }
+.fcheck-val { font: 500 22px/1.1 var(--mono); color: var(--c); letter-spacing: -0.01em; }
+.fcheck-sub { font-size: 12px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+
+.fmeter { position: relative; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--c) 12%, var(--line)); }
+.fmeter span { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--c); }
+.fmeter i { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; opacity: 0.85; }
+.fcheck.is-fail .fmeter span { background: var(--warn); }
+
+.fflags { display: flex; flex-direction: column; gap: 8px; }
+.fflag {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 8px;
+  background: var(--inset); border: 1px solid var(--line); border-left: 3px solid var(--line-2);
+}
+.fflag.is-fail { border-left-color: var(--warn); background: rgba(242, 166, 90, 0.05); }
+
+.fhow { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px dashed var(--line-2); }
+.fhow-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 12px 24px; }
+.fhow-item { display: flex; gap: 10px; align-items: baseline; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.fhow-item b { color: var(--c); font-weight: 500; }   /* the check's colour, matching its card */
+.fhow-details summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+.fhow-details summary:hover { color: var(--text-2); }
+.fhow-details[open] summary { margin-bottom: 12px; }
+
+
+/* ---------- prompt box grows to fit the prompt (live-integration.js fitPrompt) ---------- */
+.live-gateway .prompt-in { min-height: 100px; overflow: hidden; resize: none; }
+
+/* ---------- Auto / Manual mode (live-integration.js) ---------- */
+.mode-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.mode-label { font-size: 13px; font-weight: 500; }
+.mode-toggle { display: inline-flex; gap: 6px; }
+.mode-toggle .btn-sm { border: 1px solid var(--line-2); background: transparent; color: var(--text-2); }
+.mode-toggle .btn-sm[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
+.mode-hint { font-size: 12.5px; color: var(--muted); }
+.manual-panel { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--inset); }
+.manual-panel[hidden] { display: none; }
+.methods-list { border: 0; margin: 0; padding: 0; display: grid; gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.methods-list legend { font-size: 13px; font-weight: 500; margin-bottom: 8px; }
+.methods-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: 8px; cursor: pointer; font-size: 13.5px; }
+.methods-item:hover { background: var(--hover); }
+.methods-item input { accent-color: var(--accent); width: 16px; height: 16px; }
+.methods-risk { margin-left: auto; font: 500 11px/1.2 var(--mono); color: var(--caution); }
+.model-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; font-weight: 500; }
+.model-pick select { min-height: 36px; padding: 0 10px; border-radius: 8px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--line-2); font: 400 13px var(--mono); max-width: 100%; }
+.manual-panel :disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* dashboard icon in the header; the dashboard itself is dashboard.js / dashboard.css */
+.dash-btn { align-self: center; display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 16px 0 13px;
+  margin-right: 10px; border-radius: 10px; font: 500 14px/1 var(--sans); text-decoration: none;
+  color: #8EC5F2; background: rgba(79, 162, 230, 0.12); border: 1px solid rgba(142, 197, 242, 0.45); }
+.dash-btn:hover { background: rgba(79, 162, 230, 0.22); border-color: #8EC5F2; color: #CFE6FA; }
+.dash-btn:focus-visible { outline: 2px solid #8EC5F2; outline-offset: 2px; }
+.dash-note { margin: 0; font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.dash-note b { color: #8EC5F2; font-weight: 500; }

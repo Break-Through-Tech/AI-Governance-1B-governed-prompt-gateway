@@ -11,6 +11,8 @@ from gateway.nodes._base import decision, safe_node
 def final_status(state) -> str:
     if state.get("risk_label") != "safe":
         return "redirected" if state.get("risk_label") == "redirect" else "blocked"
+    if state.get("awaiting_fidelity_review"):
+        return "needs_review"
     if state.get("cache_hit"):
         return "cached"
     if state.get("generation_error") or not state.get("response"):

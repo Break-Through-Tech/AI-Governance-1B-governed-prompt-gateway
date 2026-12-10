@@ -46,6 +46,7 @@ flowchart TD
     verify_fidelity -- "pass" --> cache_lookup
     verify_fidelity -- "fail, retry left" --> optimize_prompt
     verify_fidelity -- "fail, no retries" --> cache_lookup
+    verify_fidelity -- "fail, awaiting review" --> finalize_audit
     cache_lookup -- "hit" --> finalize_audit
     cache_lookup -- "miss" --> route_model
     route_model -- "model chosen" --> generate_response
@@ -88,19 +89,68 @@ related pipeline steps, not tied to one person.
 - **`screen_risk`**: runs the toxicity/jailbreak classifier (`notebooks/classification_jbb_finetune_v2_ran.ipynb`)
   on the **original** prompt. It always runs before optimization, because compressing first could hide or
   remove jailbreak wording, and there's no reason to optimize a prompt that's going to be blocked.
-- **`handle_unsafe`**: a terminal branch. `unsafe` gets a policy refusal. `redirect` gets a safe handoff
+  With `risk.segment_scoring` on, it also scores each sentence and line on its own and keeps the highest
+  score, so one harmful sentence can't be diluted by a long harmless prompt around it.
+  With `risk.window_scoring` on, it also scores every run of `risk.window_words` words, so a harmful phrase
+  inside a long harmless sentence (or glued onto other words) is still caught. This leans toward false
+  positives on purpose.
+- **`handle_unsafe`**: a terminal branch. `unsafe` gets a policy refusal. When one sentence or word window decided the block,
+  the refusal quotes it and asks the user to rephrase (`risk.messages.rephrase`). `redirect` gets a safe handoff
   message (e.g. "routing you to a licensed agent"). The prompt never reaches a model.
 - **`optimize_prompt`**: applies the optimizer techniques (whitespace, markup, filler, concise rewriting,
   dedup, plus the risky ones: context pruning and article dropping). In `safe` mode it skips the techniques
-  marked `risk: true`.
+  marked `risk: true`. If the user picked techniques before the run (`techniques` in the state, from the
+  dashboard's methods dialog or the API), it runs only those; a `safe`-mode retry drops the risky ones from
+  that pick. `techniques: None` uses the `optimizer.techniques` presets in `config.yaml`.
+- **Auto vs Manual mode (dashboard).** Auto sends neither field, so the gateway picks the techniques and the
+  model. Manual sends `techniques` and `model` (ids from `GET /gateway/techniques` and `GET /gateway/models`).
+  In manual mode `route_model` uses the chosen model, logs the tier automatic routing would have required,
+  and flags a choice below it. If that model fails, routing falls back to automatic. Cached answers are
+  only reused for the same manual model choice.
 - **`verify_fidelity`**: runs three checks, and all three must pass:
   1. **Similarity**: original vs optimized, at least `min_similarity`. The `lexical` backend (default, no
      dependencies) is cosine similarity over content words. `embedding` uses sentence-transformers.
   2. **Entity recall**: every number, amount, date, section or policy ID (anything containing a digit, e.g.
      `§4.2`, `$1,500`, `HO-12345`) must survive, up to `min_entity_recall`.
   3. **Question entities**: every entity in the user's actual question must survive.
+  4. **Meaning, line by line (NLI)**, `optimizer.fidelity.nli`: each changed line of the optimized prompt is
+     paired with the original line it came from, and a small entailment model
+     (`cross-encoder/nli-deberta-v3-xsmall`, ~290 MB, CPU, about 20–70 ms per prompt) checks both directions.
+     It fails if a line **contradicts** its original (a dropped "not" or "never") or **says something the
+     original doesn't**. A line that **loses detail** is reported but allowed, unless `require_no_loss: true`:
+     the model can't tell a harmless cut ("really really long" → "long") from a real one ("only" dropped).
+     If the model can't load, the check fails with `nli_error` rather than guessing. Results are in
+     `fidelity_checks` (`nli_ok`, `nli_flags`, ...), and the dashboard lists each flagged line.
+     Download the model before an offline demo:
+     `python -c "from sentence_transformers import CrossEncoder; CrossEncoder('cross-encoder/nli-deberta-v3-xsmall')"`.
 
   It sets `prompt_for_model`, the prompt every later node uses, and `model_input_tokens`.
+
+  **User review.** When the checks fail with no retries left, the gateway uses the original prompt by
+  default. If the run sets `review_fidelity` (the dashboard does), it instead stops with
+  `awaiting_fidelity_review = True` and `final_status = "needs_review"`, before the cache and the model.
+  The dashboard shows the failed checks and both prompts. The user's answer comes back on a new run as
+  `fidelity_choice`: `"optimized"` sends the optimized prompt anyway (logged as a user override with
+  `user_override: true`; `fidelity_passed` stays `False`), and `"original"` sends the original prompt.
+  `gateway.graph.run(prompt, review_fidelity=True, fidelity_choice=...)` and `POST /gateway/run`
+  (`{"text", "review_fidelity", "fidelity_choice"}`) both accept these.
+
+**Step-by-step runs (the dashboard's Next button).** The dashboard runs the graph one page at a time,
+using the same graph compiled with an in-memory checkpointer and `interrupt_before` every node
+(`gateway.graph.start_steps` / `next_step` / `choose_fidelity`):
+
+| Endpoint | Runs |
+|---|---|
+| `POST /gateway/steps` `{"text"}` | starts a run and runs the Overview page (`classify_intent`) |
+| `POST /gateway/steps` `{"text", "run_all": true}` | the dashboard's **Run whole gateway**: every page, stopping only for a fidelity review |
+| `POST /gateway/steps/{run_id}/next` | the next page's nodes (`PAGE_OF_NODE` in `graph.py`), then pauses |
+| `POST /gateway/steps/{run_id}/next` `{"run_all": true}` | the rest of the run (**Run the rest**) |
+| `DELETE /gateway/steps/{run_id}` | the dashboard's **Reset**: drops an unfinished run |
+| `POST /gateway/steps/{run_id}/fidelity` `{"choice"}` | answers a paused fidelity review and re-runs `verify_fidelity` in the same run (`run_all` continues to the end) |
+
+Each reply is `{"run_id", "page", "next_page", "done", "state"}`. Runs live in the server's memory: they
+are lost on restart, forgotten when finished, and discarded after an hour unfinished. An unknown or finished
+`run_id` gets 404. `/gateway/run` still runs the whole graph in one call.
   On the UI's sample prompt, full mode reaches −50% but context pruning drops the `Auto §9.4` line, so check 2
   fails. The retry in safe mode reaches −29% and passes.
 - **`cache_lookup` / `cache_store`**: the default process-local FAISS cache embeds the original question.
@@ -133,6 +183,10 @@ class GatewayState(TypedDict, total=False):
     query_id: str
     original_prompt: str
     started_at: float                    # time.perf_counter() when the run began
+    fidelity_review: bool                # pause for the user if fidelity fails with no retries left
+    fidelity_choice: Literal["optimized", "original"] | None  # the user's answer to that pause
+    techniques: list[str] | None         # optimizer techniques the user picked; None uses the config preset
+    model_choice: str | None             # model id the user picked (manual mode); None routes automatically
 
     # 1. classify_intent
     intent: str
@@ -154,9 +208,10 @@ class GatewayState(TypedDict, total=False):
     # 5. verify_fidelity
     fidelity_score: float
     fidelity_passed: bool
-    fidelity_checks: dict                # each check's result, for the UI and the audit log
-    prompt_for_model: str                # optimized_prompt if fidelity passed, else original_prompt
+    fidelity_checks: dict                # each check's result and threshold, for the UI and the audit log
+    prompt_for_model: str                # optimized_prompt if fidelity passed (or the user overrode), else original_prompt
     model_input_tokens: int              # tokens in prompt_for_model
+    awaiting_fidelity_review: bool       # fidelity failed and the run stopped for the user's choice
 
     # 6, 9. cache_lookup / cache_store
     cache_hit: bool
@@ -175,7 +230,7 @@ class GatewayState(TypedDict, total=False):
     generation_error: str | None
 
     # 10. finalize_audit
-    final_status: Literal["answered", "cached", "blocked", "redirected", "failed"]
+    final_status: Literal["answered", "cached", "blocked", "redirected", "failed", "needs_review"]
     tokens_saved: int
     total_cost: float | None             # estimated successful input cost, absent pricing gives None
     latency_ms: int
@@ -223,7 +278,8 @@ sign-off from every owner who reads it (see the "Reads" column in §3).
 | `optimize_prompt` | | always | `verify_fidelity` |
 | `verify_fidelity` | `fidelity_passed`, `optimization_attempts` | passed | `cache_lookup` |
 | | | failed and `optimization_attempts < optimizer.max_attempts` | `optimize_prompt` (retry in `safe` mode) |
-| | | failed and no retries left | `cache_lookup` (with the original prompt) |
+| | `awaiting_fidelity_review` | failed, no retries left, and the run asked for review (`fidelity_review`) with no `fidelity_choice` yet | `finalize_audit` (`final_status = "needs_review"`) |
+| | | failed and no retries left | `cache_lookup` (with the original prompt, or the optimized one if `fidelity_choice = "optimized"`) |
 | `cache_lookup` | `cache_hit` | `True` | `finalize_audit` |
 | | | `False` | `route_model` |
 | `route_model` | `model_id` | a model was chosen | `generate_response` |
@@ -238,6 +294,9 @@ The router functions are in `gateway/routers.py`. Each one returns the branch la
 
 How `screen_risk` sets `risk_label`:
 `risk_score >= risk.block_threshold` → `unsafe`, `risk_score >= risk.redirect_threshold` → `redirect`, otherwise `safe`.
+With `risk.segment_scoring` and `risk.window_scoring`, `risk_score` is the highest of the whole-prompt score,
+each sentence's score and each word window's score; the decision log records `whole_prompt_score` and, when a
+sentence or window decided it, `flagged_segment` and `flagged_by` (`sentence` or `window`).
 
 ---
 

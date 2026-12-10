@@ -12,6 +12,10 @@ class GatewayState(TypedDict, total=False):
     query_id: str
     original_prompt: str
     started_at: float                    # time.perf_counter() when the run began
+    fidelity_review: bool                # pause for the user if fidelity fails with no retries left
+    fidelity_choice: Literal["optimized", "original"] | None  # the user's answer to that pause
+    techniques: list[str] | None         # optimizer techniques the user picked; None uses the config preset
+    model_choice: str | None             # model id the user picked (manual mode); None routes automatically
 
     # 1. classify_intent
     intent: str
@@ -22,6 +26,7 @@ class GatewayState(TypedDict, total=False):
     risk_label: Literal["safe", "unsafe", "redirect"]
     risk_score: float                    # 0 = safe, 1 = certainly unsafe
     risk_categories: list[str]
+    risk_flagged_text: str               # the sentence or word window that decided an unsafe label
 
     # 4. optimize_prompt
     optimizer_mode: Literal["full", "safe"]
@@ -34,8 +39,9 @@ class GatewayState(TypedDict, total=False):
     fidelity_score: float
     fidelity_passed: bool
     fidelity_checks: dict                # each check's result, for the UI and the audit log
-    prompt_for_model: str                # optimized_prompt if fidelity passed, else original_prompt
+    prompt_for_model: str                # optimized_prompt if fidelity passed (or the user overrode), else original_prompt
     model_input_tokens: int              # tokens in prompt_for_model
+    awaiting_fidelity_review: bool       # fidelity failed and the run stopped for the user's choice
 
     # 6, 9. cache_lookup / cache_store
     cache_hit: bool
@@ -55,7 +61,7 @@ class GatewayState(TypedDict, total=False):
     generation_error: str | None
 
     # 10. finalize_audit
-    final_status: Literal["answered", "cached", "blocked", "redirected", "failed"]
+    final_status: Literal["answered", "cached", "blocked", "redirected", "failed", "needs_review"]
     tokens_saved: int
     total_cost: float | None             # estimated successful input cost, absent pricing gives None
     latency_ms: int
@@ -71,12 +77,12 @@ ALWAYS_ALLOWED = {"decision_log", "errors"}
 
 WRITES: dict[str, set[str]] = {
     "classify_intent": {"intent", "intent_confidence", "original_tokens"},
-    "screen_risk": {"risk_label", "risk_score", "risk_categories"},
+    "screen_risk": {"risk_label", "risk_score", "risk_categories", "risk_flagged_text"},
     "handle_unsafe": {"response", "final_status"},
     "optimize_prompt": {"optimized_prompt", "optimized_tokens", "techniques_applied",
                         "optimization_attempts", "optimizer_mode"},
     "verify_fidelity": {"fidelity_score", "fidelity_passed", "fidelity_checks", "optimizer_mode",
-                        "prompt_for_model", "model_input_tokens"},
+                        "prompt_for_model", "model_input_tokens", "awaiting_fidelity_review"},
     "cache_lookup": {"cache_hit", "cache_similarity", "response", "response_source", "local_inventory"},
     "route_model": {"model_id", "model_tier", "cost_estimate"},
     "generate_response": {"response", "response_source", "output_tokens", "generation_error", "failed_models"},

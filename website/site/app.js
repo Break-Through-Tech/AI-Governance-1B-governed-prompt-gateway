@@ -24,6 +24,15 @@
   const stepbar = document.getElementById('stepbar');
   let phase = 'idle';
   let result = null;
+  // A step-by-step run (live-integration.js): {run_id, page, next_page, done, busy}. Each Next click
+  // runs the nodes of one page. null for a result that arrived whole.
+  let step = null;
+  const stepPageNodes = {
+    overview: ['classify_intent'], risk: ['screen_risk', 'handle_unsafe'], optimizer: ['optimize_prompt', 'verify_fidelity'],
+    cache: ['cache_lookup'], routing: ['route_model', 'generate_response', 'cache_store'], audit: ['finalize_audit']
+  };
+  const stepping = () => Boolean(step) && !step.done;
+  const pageRan = route => Boolean(result) && result.decision_log.some(e => stepPageNodes[route].includes(e.node));
 
   function escape(value) {
     return String(value ?? '').replace(/[&<>"']/g, c => ({
@@ -101,15 +110,22 @@
   }
 
   function statusTone(status) {
-    if (['Completed', 'Live success', 'Local success', 'Cache hit'].includes(status)) return 'st-in';
+    // Overridden: the user chose to continue past a failed fidelity check, so the step counts as completed
+    // (filled in the timeline); its label still says it was overridden.
+    if (['Completed', 'Live success', 'Local success', 'Cache hit', 'Passed', 'Overridden'].includes(status)) return 'st-in';
     if (['Failed', 'Blocked'].includes(status)) return 'st-low';
-    if (['Simulated', 'Redirected'].includes(status)) return 'st-high';
+    if (['Simulated', 'Redirected', 'Needs review'].includes(status)) return 'st-high';
     return 'st-wait';
   }
 
   function nodeStatus(node) {
     const entry = latest(node);
-    if (!entry || entry.decision === 'skipped') return 'Skipped';
+    if (!entry) return stepping() ? 'Pending' : 'Skipped';
+    if (entry.decision === 'skipped') return 'Skipped';
+    if (node === 'verify_fidelity' && !failed(entry)) {
+      if (awaitingReview()) return 'Needs review';
+      if (overridden()) return 'Overridden';
+    }
     if (failed(entry) || (node === 'verify_fidelity' && result.fidelity_passed === false)) return 'Failed';
     if (node === 'screen_risk') {
       if (entry.decision === 'unsafe') return 'Blocked';
@@ -125,6 +141,10 @@
     return 'Completed';
   }
 
+  // The fidelity check failed and the gateway paused for the user's choice (see fidelityReview).
+  const awaitingReview = () => result.awaiting_fidelity_review === true || result.final_status === 'needs_review';
+  const overridden = () => latest('verify_fidelity')?.metrics?.user_override === true;
+
   function hasResponse() {
     return typeof result.response === 'string' && Boolean(result.response.trim());
   }
@@ -139,6 +159,7 @@
       case 'blocked': return 'Blocked';
       case 'redirected': return 'Redirected';
       case 'failed': return 'Failed';
+      case 'needs_review': return 'Needs review';
       default: return 'Unknown';
     }
   }
@@ -147,7 +168,130 @@
     return outcomeStatus() === 'Cache hit' ? 'Skipped on cache hit' : nodeStatus('generate_response');
   }
 
+  // ---------- fidelity checks: one colour per check (styles in live-integration.css) ----------
+  const verdict = ok => ok === true ? 'Passed' : ok === false ? 'Failed' : 'N/A';
+
+  // NLI entailment check (gateway/nodes/optimizer.py nli_check), summarised in one line.
+  function nliSummary(c) {
+    if (c.nli_enabled !== true) return null;
+    if (c.nli_error) return `Not run: ${c.nli_error}`;
+    if (!c.nli_pairs_checked) return 'No changed lines to check';
+    const failing = nliFailing(c);
+    const flags = c.nli_flags ?? [];
+    return `${number(c.nli_pairs_checked)} changed line${c.nli_pairs_checked === 1 ? '' : 's'} checked · `
+      + (failing ? `${failing} changed the meaning` : 'no meaning changes')
+      + (flags.length > failing ? ` · ${flags.length - failing} lost some detail (allowed)` : '');
+  }
+  const nliFailing = c => (c.nli_flags ?? []).filter(f => f.issue !== 'loses detail' || c.require_no_loss).length;
+
+  const FIDELITY_CHECKS = [
+    { color: 'sky', name: 'Meaning similarity', how: c => (c.similarity_backend === 'embedding'
+      ? 'Turns both prompts into sentence embeddings and compares them (cosine similarity). '
+      : 'Compares the content words of the two prompts, ignoring filler words (cosine similarity). ')
+      + 'A score under the threshold means too much of the wording changed.' },
+    { color: 'rose', name: 'Numbers and IDs kept', how: () =>
+      'Every number, amount, date, section or policy ID (anything with a digit, like §4.2 or $1,500) must still be in the optimized prompt.' },
+    { color: 'aqua', name: 'Question details kept', how: () =>
+      'The numbers and IDs in the customer’s actual question must all survive, even when other context is trimmed.' },
+    { color: 'lilac', name: 'Meaning kept, line by line (NLI)', how: () =>
+      'A small entailment model compares each changed line with its original, in both directions. A line fails if it '
+      + 'contradicts the original (like a dropped “not”) or says something new. Lines that only lose detail are listed but allowed.' }
+  ];
+
+  // A bar from 0 to 1 with a tick at the threshold.
+  function meter(value, threshold) {
+    if (!Number.isFinite(value)) return '';
+    const at = v => Math.max(0, Math.min(100, v * 100)).toFixed(1);
+    return `<div class="fmeter" aria-hidden="true"><span style="width:${at(value)}%"></span>`
+      + (Number.isFinite(threshold) ? `<i style="left:${at(threshold)}%"></i>` : '') + '</div>';
+  }
+
+  function checkCard(check, status, value, detail, bar = '') {
+    return `<div class="fcheck fc-${check.color}${status === 'Failed' ? ' is-fail' : ''}">
+      <div class="fcheck-head"><span class="fcheck-name">${escape(check.name)}</span>
+        <span class="pill ${statusTone(status)}">${escape(status)}</span></div>
+      <div class="fcheck-val">${escape(value)}</div>${bar}
+      <div class="fcheck-sub">${escape(detail)}</div></div>`;
+  }
+
+  function fidelityCards(c) {
+    const [similarity, entities, question, nli] = FIDELITY_CHECKS;
+    const missing = list => list?.length ? 'missing: ' + list.join(', ') : '';
+    const pct = v => Number.isFinite(v) ? number(Math.round(v * 1000) / 10) + '%' : 'N/A';
+    const pairs = c.nli_pairs_checked ?? 0;
+    const nliValue = c.nli_enabled !== true ? 'Off' : c.nli_error ? 'Not run'
+      : pairs ? `${number(pairs - nliFailing(c))} of ${number(pairs)} lines` : 'No changes';
+    return `<div class="fchecks">`
+      + checkCard(similarity, verdict(c.similarity_ok), number(c.similarity),
+        `needs at least ${number(c.min_similarity)} · ${c.similarity_backend ?? 'lexical'} comparison`,
+        meter(c.similarity, c.min_similarity))
+      + checkCard(entities, verdict(c.entity_recall_ok), pct(c.entity_recall),
+        [Number.isFinite(c.min_entity_recall) ? `needs at least ${pct(c.min_entity_recall)}` : '', missing(c.missing_entities)]
+          .filter(Boolean).join(' · ') || 'no numbers or IDs to keep',
+        meter(c.entity_recall, c.min_entity_recall))
+      + checkCard(question, verdict(c.question_ok), c.missing_question_entities?.length ? 'Missing' : 'All kept',
+        missing(c.missing_question_entities) || 'every number and ID in the question is still there')
+      + checkCard(nli, c.nli_enabled === true ? verdict(c.nli_ok) : 'Off', nliValue,
+        nliSummary(c) ?? 'Turned off in config.yaml (optimizer.fidelity.nli)',
+        pairs && !c.nli_error ? meter((pairs - nliFailing(c)) / pairs) : '')
+      + '</div>';
+  }
+
+  function nliFlags(c) {
+    const flags = c.nli_flags ?? [];
+    if (!flags.length) return '';
+    return `<div class="fflags"><span class="fsection">Lines the NLI check flagged</span>` + flags.map(f => {
+      const status = f.issue === 'loses detail' && !c.require_no_loss ? 'Allowed' : 'Failed';
+      return `<div class="fflag${status === 'Failed' ? ' is-fail' : ''}"><div class="row-main">
+        <span class="row-title">“${escape(f.optimized)}”</span>
+        <span class="row-sub">${escape(f.issue)} · was “${escape(f.original)}” · entailment ${number(f.entailment)}, contradiction ${number(f.contradiction)}</span></div>
+        <span class="pill ${statusTone(status)}">${status}</span></div>`;
+    }).join('') + '</div>';
+  }
+
+  function fidelityHow(c) {
+    return `<div class="fhow"><span class="fsection">How each check works</span><div class="fhow-grid">`
+      + FIDELITY_CHECKS.map(check => `<p class="fhow-item fc-${check.color}">
+        <span><b>${escape(check.name)}.</b> ${escape(check.how(c))}</span></p>`).join('')
+      + `</div><p class="hint">All four must pass. If one fails, the optimizer retries in safe mode; if that also fails,
+        you choose which prompt to send.</p></div>`;
+  }
+
+  // The overall verdict at the top of the Fidelity verification panel.
+  function fidelityResult(d, entry) {
+    const label = d.fidelity_passed === true ? 'Passed' : d.fidelity_passed !== false ? 'N/A'
+      : overridden() ? 'Overridden' : awaitingReview() ? 'Needs review' : 'Failed';
+    const text = {
+      Passed: 'The optimized prompt keeps the original meaning, so it is the one sent on.',
+      Overridden: 'Failed · you chose to continue with the optimized prompt.',
+      'Needs review': 'Failed · waiting for your choice.',
+      Failed: entry?.decision === 'fail → user chose original prompt'
+        ? 'Failed · you chose the original prompt.' : 'Failed · the original prompt is sent instead.'
+    }[label] ?? 'Fidelity was not checked.';
+    return `<div class="fresult ${statusTone(label)}"><span class="pill ${statusTone(label)}">${label}</span>
+      <span class="fresult-text">${escape(text)}</span></div>`;
+  }
+
+  // Shown while the run is paused: which checks failed, both prompts, and the two choices.
+  function fidelityReview() {
+    const d = result;
+    const c = d.fidelity_checks ?? {};
+    const checks = fidelityCards(c) + nliFlags(c)
+      + `<details class="fhow-details"><summary>How each check works</summary>${fidelityHow(c)}</details>`;
+    return panel('shield', 'Fidelity check failed: choose which prompt to send',
+      `<p class="hint">The optimized prompt did not pass every fidelity check, so the gateway paused before
+        the cache and the model. Compare the two prompts and choose how to continue. Nothing has been sent yet.</p>`
+      + checks
+      + `<div class="cols">${panel('doc', `Original prompt · ${number(d.original_tokens)} tokens`, quote(d.original_prompt))}
+        ${panel('compress', `Optimized prompt · ${number(d.optimized_tokens)} tokens`, quote(d.optimized_prompt))}</div>`
+      + `<div class="actions">
+          <button type="button" class="btn btn-primary" data-fidelity-choice="optimized">Continue with optimized prompt</button>
+          <button type="button" class="btn btn-ghost" data-fidelity-choice="original">Use original prompt</button>
+        </div>`);
+  }
+
   function responsePanel() {
+    if (awaitingReview()) return fidelityReview();
     const status = {
       blocked: 'Blocked', redirected: 'Redirected', cached: 'Cache hit'
     }[result.final_status] ?? nodeStatus('generate_response');
@@ -183,13 +327,17 @@
   }
 
   function overview() {
+    const d = result;
     const stages = [
       ['Intent classification', 'classify_intent'], ['Risk screening', 'screen_risk'],
       ['Token optimization', 'optimize_prompt'], ['Fidelity verification', 'verify_fidelity'],
       ['Cache lookup', 'cache_lookup'], ['Model routing', 'route_model'],
       ['Generation', 'generate_response'], ['Audit', 'finalize_audit']
     ];
-    const d = result;
+    const progress = `<div class="cols">${panel('chat', 'Submitted prompt', quote(d.original_prompt)
+      + rows([row('Intent', d.intent ? `${d.intent} · confidence ${number(d.intent_confidence)}` : 'N/A')]))}
+      ${panel('route', 'Stage status', rows(stages.map(([label, node]) => row(label, '', nodeStatus(node)))))}</div>`;
+    if (stepping()) return (awaitingReview() ? fidelityReview() : '') + progress;
     const price = latest('route_model')?.metrics?.input_price_per_million;
     const completion = ['Live success', 'Local success'].includes(generationMode()) ? latest('generate_response') : null;
     const usage = completion?.metrics;
@@ -210,9 +358,7 @@
         stat('Generation latency', Number.isFinite(completion.duration_ms) ? number(completion.duration_ms) + ' ms' : 'N/A'),
         stat('Provider attempts', number(usage.provider_attempts))
       ] : [])
-    ) + `<div class="cols">${panel('chat', 'Submitted prompt', quote(d.original_prompt)
-      + rows([row('Intent', d.intent ? `${d.intent} · confidence ${number(d.intent_confidence)}` : 'N/A')]))}
-      ${panel('route', 'Stage status', rows(stages.map(([label, node]) => row(label, '', nodeStatus(node)))))}</div>`;
+    ) + progress;
   }
 
   function risk() {
@@ -230,30 +376,41 @@
       + (d.risk_label !== 'safe' ? responsePanel() : '');
   }
 
+  // Which methods ran on the latest attempt, and whether the user or the gateway's preset chose them.
+  function selectedRow(d) {
+    const metrics = latest('optimize_prompt')?.metrics ?? {};
+    const names = (d.techniques_applied ?? []).map(t => t.name ?? t.id);
+    const who = metrics.user_selected ? 'chosen by you' : 'gateway preset';
+    return row(`Methods selected (${who})`, names.length ? names.join(', ') : 'None: prompt sent unchanged');
+  }
+
   function optimizer() {
     const d = result;
     if (!latest('optimize_prompt')) return empty('Optimization was skipped for this execution.');
     const fidelity = latest('verify_fidelity');
+    const review = awaitingReview() ? fidelityReview() : '';
     const techniques = (d.techniques_applied ?? []).filter(t => t.changes?.length || t.tokens_before !== t.tokens_after);
     const techniqueRows = techniques.map(t => row(t.name ?? t.id, `${number(t.tokens_before)} → ${number(t.tokens_after)} tokens`));
-    return stats(stat('Original tokens', number(d.original_tokens)), stat('Optimized tokens', number(d.optimized_tokens)),
+    return review + stats(stat('Original tokens', number(d.original_tokens)), stat('Optimized tokens', number(d.optimized_tokens)),
       stat('Optimization reduction', reduction(d.original_tokens, d.optimized_tokens)),
       stat('Prepared prompt tokens', number(d.model_input_tokens)))
       + `<div class="cols">${panel('doc', 'Original prompt', quote(d.original_prompt))}
         ${panel('compress', 'Optimized prompt', quote(d.optimized_prompt))}</div>`
-      + panel('shield', 'Fidelity verification', rows([
-        row('Result', d.fidelity_passed === true ? 'Passed' : d.fidelity_passed === false ? 'Failed' : 'N/A'),
-        row('Similarity', number(d.fidelity_score)),
-        row('Decision explanation', fidelity?.reason ?? 'N/A'),
-        row('Optimization attempts', number(d.optimization_attempts))
-      ]))
+      + panel('shield', 'Fidelity verification', fidelityResult(d, fidelity)
+        // While paused, the review panel above already shows the checks.
+        + (d.fidelity_checks && !awaitingReview() ? fidelityCards(d.fidelity_checks) + nliFlags(d.fidelity_checks) : '')
+        + rows([row('Decision explanation', fidelity?.reason ?? 'N/A'),
+          row('Optimization attempts', number(d.optimization_attempts))])
+        + fidelityHow(d.fidelity_checks ?? {}))
       + (d.prompt_for_model && d.prompt_for_model !== d.optimized_prompt
         ? panel('doc', 'Prepared prompt after fidelity verification', quote(d.prompt_for_model)) : '')
-      + panel('compress', 'Applied techniques', techniqueRows.length ? rows(techniqueRows) : quote('No changes reported.'));
+      + panel('compress', 'Applied techniques', rows([selectedRow(d)])
+        + (techniqueRows.length ? rows(techniqueRows) : quote('No changes reported.')));
   }
 
   function cache() {
     const lookup = latest('cache_lookup');
+    if (!lookup && awaitingReview()) return empty('Waiting for your choice on the fidelity check (Token optimizer page).');
     if (!lookup) return empty('Cache lookup was skipped for this execution.');
     const d = result;
     const status = failed(lookup) ? 'Unavailable' : d.cache_hit === true ? 'Hit' : d.cache_hit === false ? 'Miss' : 'N/A';
@@ -282,7 +439,8 @@
     const d = result;
     const route = latest('route_model');
     if (!route) return responsePanel()
-      + empty(d.cache_hit ? 'Routing and generation were skipped on a cache hit.' : 'Routing was skipped for this execution.');
+      + empty(d.cache_hit ? 'Routing and generation were skipped on a cache hit.'
+        : awaitingReview() ? 'Waiting for your choice on the fidelity check.' : 'Routing was skipped for this execution.');
     const attempts = d.decision_log.filter(e => ['route_model', 'generate_response'].includes(e.node));
     const generated = ['Live success', 'Local success'].includes(generationMode()) ? latest('generate_response')?.metrics : null;
     const price = route.metrics?.input_price_per_million;
@@ -314,11 +472,16 @@
       + responsePanel();
   }
 
+  // The dashboard is its own screen (dashboard.js); this page stays rendered behind it.
+  const isDashboard = () => location.hash === '#dashboard';
+
   const views = { overview, risk, optimizer, cache, routing, audit };
   const pageNodes = { risk: 'screen_risk', optimizer: 'optimize_prompt', cache: 'cache_lookup', routing: 'route_model', audit: 'finalize_audit' };
 
   function pageStatus(route) {
-    if (route === 'overview') return outcomeStatus();
+    if (route === 'overview') return stepping() ? nodeStatus('classify_intent') : outcomeStatus();
+    if (stepping() && !pageRan(route) && !(awaitingReview() && ['cache', 'routing'].includes(route))) return 'Pending';
+    if (awaitingReview() && ['cache', 'routing'].includes(route)) return 'Waiting';
     const status = nodeStatus(pageNodes[route]);
     if (route === 'optimizer' && status === 'Completed') return nodeStatus('verify_fidelity');
     if (route === 'routing' && status === 'Completed') return nodeStatus('generate_response');
@@ -330,6 +493,7 @@
   }
 
   function render() {
+    if (isDashboard()) return;          // dashboard.js draws that screen
     const current = currentStep();
     const [id, title] = steps[current];
     const heading = `<header class="head"><div class="head-text">
@@ -338,11 +502,15 @@
       ${id === 'audit' && result && navigator.clipboard ? `<button type="button" id="copy-log" class="btn btn-ghost">${ICON.copy}Copy log</button>` : ''}
       </header>`;
     const message = {
-      idle: 'Submit a prompt to see this stage’s execution.',
+      idle: 'Enter a prompt above, then click Next to run the gateway step by step, or Run whole gateway (top right) to run it all at once. Click Dashboard (top right) to see charts and more details for the run.',
       running: 'Waiting for the gateway to finish.',
       failed: 'The request failed before a gateway result could be displayed.'
     }[phase];
-    view.innerHTML = heading + (result ? views[id]() : empty(message));
+    const notRun = result && stepping() && !pageRan(id) && !(awaitingReview() && ['cache', 'routing'].includes(id));
+    // stage-scope sets this page's accent colour (live-integration.css); display: contents keeps the layout.
+    view.innerHTML = `<div class="stage-scope" data-stage="${id}">` + heading + (!result ? empty(message)
+      : notRun ? empty('This step has not run yet. Click “Run next” below to run the gateway up to here.')
+        : views[id]()) + '</div>';
     document.title = title + ' · Prompt Gateway';
 
     timeline.innerHTML = steps.map(([route, label], i) => {
@@ -356,13 +524,32 @@
         </a></li>`;
     }).join('');
     const previous = steps[current - 1], next = steps[current + 1];
+    let forward = next ? `<a class="btn btn-primary" href="#${next[0]}">Next: ${next[1]} ${ICON.arrow}</a>`
+      : '<a class="btn btn-primary" href="#overview">Back to overview</a>';
+    // On the Overview, Next starts a step-by-step run (live-integration.js decides whether a new run is needed).
+    if (id === 'overview' && !stepping()) {
+      forward = phase === 'running' ? '<button type="button" class="btn btn-primary" disabled>Running…</button>'
+        : `<button type="button" class="btn btn-primary" data-act="start">Next: ${next[1]} ${ICON.arrow}</button>`;
+    }
+    // While a step-by-step run is unfinished, Next on the latest page runs the gateway's next part.
+    if (stepping() && current >= steps.findIndex(([route]) => route === step.page)) {
+      const label = steps.find(([route]) => route === step.next_page)?.[1] ?? 'next step';
+      forward = awaitingReview() ? '<span class="stepbar-pos">Choose a prompt above to continue</span>'
+        : step.busy ? '<button type="button" class="btn btn-primary" disabled>Running…</button>'
+          : `<button type="button" class="btn btn-primary" data-act="run-next">Run next: ${escape(label)} ${ICON.arrow}</button>`;
+    }
     stepbar.innerHTML = `<div class="stepbar-in"><span class="stepbar-pos">Step ${current + 1} of ${steps.length} · ${title}</span>
       <div class="stepbar-btns">${previous ? `<a class="btn btn-ghost" href="#${previous[0]}">Back</a>` : ''}
-      ${next ? `<a class="btn btn-primary" href="#${next[0]}">Next: ${next[1]} ${ICON.arrow}</a>`
-        : '<a class="btn btn-primary" href="#overview">Back to overview</a>'}</div></div>`;
+      ${forward}</div></div>`;
   }
 
   view.addEventListener('click', async event => {
+    const choice = event.target.closest('[data-fidelity-choice]');
+    if (choice && result && awaitingReview()) {
+      view.querySelectorAll('[data-fidelity-choice]').forEach(button => { button.disabled = true; });
+      window.dispatchEvent(new CustomEvent('gateway-fidelity-choice', { detail: { choice: choice.dataset.fidelityChoice } }));
+      return;
+    }
     if (!event.target.closest('#copy-log') || !result) return;
     const toast = document.getElementById('toast');
     try {
@@ -375,8 +562,28 @@
     setTimeout(() => toast.classList.remove('show'), 1800);
   });
 
+  stepbar.addEventListener('click', event => {
+    if (event.target.closest('[data-act="start"]') && !stepping()) {
+      window.dispatchEvent(new CustomEvent('gateway-start'));
+      return;
+    }
+    if (!event.target.closest('[data-act="run-next"]') || !stepping() || step.busy) return;
+    window.dispatchEvent(new CustomEvent('gateway-next'));
+  });
+
   window.addEventListener('gateway-run', event => {
-    ({ phase, result } = event.detail);
+    const detail = event.detail;
+    if (detail.phase === 'step-running' || detail.phase === 'step-failed') {
+      // Keep the current result on screen while the next part runs (or after it failed).
+      result = detail.result ?? result;
+      if (step) step = { ...step, busy: detail.phase === 'step-running' };
+      render();
+      return;
+    }
+    ({ phase, result } = detail);
+    step = detail.step ? { ...detail.step, busy: false } : null;
+    // Show the page whose part of the gateway just ran.
+    if (step?.page && !isDashboard() && location.hash !== '#' + step.page) location.hash = step.page;
     render();
   });
   window.addEventListener('hashchange', () => {
