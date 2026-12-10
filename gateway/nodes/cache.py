@@ -26,6 +26,12 @@ def _key(prompt: str) -> str:
 
 
 def _generation_scope(state):
+    # A manually chosen model only reuses answers cached for that same choice.
+    choice = state.get("model_choice")
+    return _auto_scope(state) + ((("manual", choice),) if choice else ())
+
+
+def _auto_scope(state):
     if settings.generation_local():
         inventory = state["local_inventory"]
         # A successful fallback is eligible under the same initial routing requirements.

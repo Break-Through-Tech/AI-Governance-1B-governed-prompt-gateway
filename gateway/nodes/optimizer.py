@@ -244,12 +244,26 @@ def _optimize_fallback(state):
             "techniques_applied": [], "optimization_attempts": state.get("optimization_attempts", 0) + 1}
 
 
+def techniques_for(mode: str, chosen) -> list[str]:
+    """Techniques to run in this mode. `chosen` is the user's pick (None = the config preset).
+
+    A safe-mode retry keeps the user's pick minus the techniques marked risky."""
+    if chosen is None:
+        return list(settings.get("optimizer")["techniques"][mode])
+    unknown = set(chosen) - set(TECHNIQUE_IDS)
+    if unknown:
+        raise ValueError(f"unknown optimizer techniques: {sorted(unknown)}")
+    risky = {t["id"] for t in TECHNIQUES if t["risk"]}
+    return [t for t in TECHNIQUE_IDS if t in chosen and not (mode == "safe" and t in risky)]
+
+
 @safe_node("optimize_prompt", fallback=_optimize_fallback)
 def optimize_prompt(state):
-    cfg = settings.get("optimizer")
     mode = state.get("optimizer_mode", "full")
     original = state["original_prompt"]
-    optimized, steps = optimize_text(original, cfg["techniques"][mode])
+    chosen = state.get("techniques")
+    selected = techniques_for(mode, chosen)
+    optimized, steps = optimize_text(original, selected)
     before = state.get("original_tokens") or count_tokens(original)
     after = count_tokens(optimized)
     pct = round((before - after) / before * 100, 1) if before else 0.0
@@ -260,8 +274,10 @@ def optimize_prompt(state):
         "optimized_tokens": after,
         "techniques_applied": steps,
         "optimization_attempts": state.get("optimization_attempts", 0) + 1,
-        "decision_log": [decision(f"{mode} mode", f"{before} → {after} tokens (−{pct}%)",
+        "decision_log": [decision(f"{mode} mode", f"{before} → {after} tokens (−{pct}%)"
+                                  + ("; techniques chosen by the user" if chosen is not None else ""),
                                   tokens_before=before, tokens_after=after, reduction_pct=pct,
+                                  techniques_selected=selected, user_selected=chosen is not None,
                                   techniques_with_changes=used)],
     }
 

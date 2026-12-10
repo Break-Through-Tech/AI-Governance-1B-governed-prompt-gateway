@@ -17,6 +17,7 @@ from langgraph.graph import END, START, StateGraph
 
 from gateway import routers
 from gateway.nodes import NODES
+from gateway.nodes.optimizer import TECHNIQUE_IDS
 from gateway.state import GatewayState
 
 # Same sample prompt as website/site/app.js.
@@ -71,13 +72,37 @@ def get_app():
     return build_graph()
 
 
+def _check_techniques(techniques):
+    """None means the config preset; otherwise every id must be a known optimizer technique."""
+    if techniques is None:
+        return None
+    unknown = set(techniques) - set(TECHNIQUE_IDS)
+    if unknown:
+        raise ValueError(f"unknown optimizer techniques: {sorted(unknown)}")
+    return [t for t in TECHNIQUE_IDS if t in techniques]      # fixed order, no duplicates
+
+
+def _check_model(model):
+    """None means automatic routing; otherwise the id must be one of the current mode's models."""
+    if model is None:
+        return None
+    from gateway import settings
+    if model not in {m["id"] for m in settings.generation_models()}:
+        raise ValueError(f"unknown model {model!r} for this generation mode")
+    return model
+
+
 def run(prompt: str, query_id: str | None = None, *, review_fidelity: bool = False,
-        fidelity_choice: str | None = None) -> dict:
+        fidelity_choice: str | None = None, techniques: list[str] | None = None,
+        model: str | None = None) -> dict:
     """Send one prompt through the gateway and return the final GatewayState.
 
     review_fidelity: if the fidelity check fails with no retries left, stop with
         final_status "needs_review" instead of falling back to the original prompt.
     fidelity_choice: "optimized" or "original", the user's answer to that review.
+    techniques: the optimizer techniques to run (ids from gateway.nodes.optimizer.TECHNIQUES).
+        None uses the config preset.
+    model: the model id to generate with (manual mode). None routes automatically.
     """
     if fidelity_choice not in (None, "optimized", "original"):
         raise ValueError(f"fidelity_choice must be 'optimized' or 'original', not {fidelity_choice!r}")
@@ -85,7 +110,9 @@ def run(prompt: str, query_id: str | None = None, *, review_fidelity: bool = Fal
              "original_prompt": prompt,
              "started_at": time.perf_counter(),
              "fidelity_review": review_fidelity,
-             "fidelity_choice": fidelity_choice}
+             "fidelity_choice": fidelity_choice,
+             "techniques": _check_techniques(techniques),
+             "model_choice": _check_model(model)}
     return get_app().invoke(state)
 
 
@@ -152,11 +179,12 @@ def _run_page(run_id: str, to_end: bool = False) -> dict:
 
 
 def start_steps(prompt: str, query_id: str | None = None, *, review_fidelity: bool = True,
-                to_end: bool = False) -> dict:
+                to_end: bool = False, techniques: list[str] | None = None, model: str | None = None) -> dict:
     """Start a step-by-step run and run its first page (intent classification), or all of it with to_end.
 
     Returns {"run_id", "page", "next_page", "done", "state"}; call next_step(run_id) for each later page.
     """
+    techniques, model = _check_techniques(techniques), _check_model(model)
     with _step_lock:
         now = time.time()
         for old in [r for r, started in _step_runs.items() if now - started > STEP_RUN_TTL_SECONDS]:
@@ -166,7 +194,9 @@ def start_steps(prompt: str, query_id: str | None = None, *, review_fidelity: bo
                  "original_prompt": prompt,
                  "started_at": time.perf_counter(),
                  "fidelity_review": review_fidelity,
-                 "fidelity_choice": None}
+                 "fidelity_choice": None,
+                 "techniques": techniques,
+                 "model_choice": model}
         get_stepper().invoke(state, _step_config(run_id))   # pauses before the first node
         _step_runs[run_id] = now
         return _run_page(run_id, to_end)

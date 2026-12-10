@@ -650,3 +650,36 @@ def test_local_cache_does_not_cross_a_higher_risk_floor(monkeypatch, semantic):
     higher = run(prompt)
     assert higher["final_status"] == "failed" and not higher["cache_hit"]
     assert len(calls) == 2
+
+
+def test_techniques_endpoint_lists_methods_and_presets(client):
+    data = client.get("/gateway/techniques").json()
+    ids = [t["id"] for t in data["techniques"]]
+    assert ids[0] == "whitespace" and {"prune", "telegraphic"} <= set(ids)
+    assert {t["id"] for t in data["techniques"] if t["risk"]} == {"prune", "telegraphic"}
+    assert data["default"] == settings.get("optimizer")["techniques"]["full"]
+
+
+def test_step_run_uses_the_chosen_techniques(client):
+    body = {"text": "Hello!   Is water damage from a burst pipe covered?", "run_all": True,
+            "techniques": ["whitespace"]}
+    data = client.post("/gateway/steps", json=body).json()
+    opt = next(e for e in data["state"]["decision_log"] if e["node"] == "optimize_prompt")
+    assert opt["metrics"]["techniques_selected"] == ["whitespace"]
+
+
+def test_unknown_technique_is_a_client_error(client):
+    r = client.post("/gateway/steps", json={"text": "Is water damage covered?", "techniques": ["magic"]})
+    assert r.status_code == 409
+    r = client.post("/gateway/run", json={"text": "Is water damage covered?", "techniques": ["magic"]})
+    assert r.status_code == 422
+
+
+def test_models_and_settings_endpoints(client):
+    models = client.get("/gateway/models").json()
+    assert models["mode"] in ("local", "hosted", "simulated") and models["models"]
+    assert {"id", "name", "tier", "provider", "available"} <= set(models["models"][0])
+    cfg = client.get("/gateway/settings").json()
+    assert cfg["risk"]["block_threshold"] == settings.get("risk")["block_threshold"]
+    assert "risk_tier_rules" in cfg["routing"] and "fidelity" in cfg["optimizer"]
+    assert "key" not in str(cfg).lower()          # no secrets or API-key settings exposed

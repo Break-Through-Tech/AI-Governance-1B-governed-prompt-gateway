@@ -161,3 +161,24 @@ def test_no_available_models_raises(routing_config):
             "Medium",
             ["medium-model", "large-model"],
         )
+
+
+# ---------- manual mode: the user picks the model ----------
+def test_manual_choice_is_used_and_logged(monkeypatch):
+    from gateway.nodes.routing import route_model
+    monkeypatch.setattr("gateway.nodes.routing.settings.generation_simulated", lambda: True)
+    out = route_model({"intent": "insurance.claims.settlement", "risk_score": 0.0, "original_tokens": 10,
+                       "model_choice": "gpt-oss-20b"})
+    assert out["model_id"] == "gpt-oss-20b"
+    m = out["decision_log"][0]["metrics"]
+    assert m["user_selected"] is True and m["required_tier"] == "Large" and m["below_required_tier"] is True
+    assert "BELOW" in out["decision_log"][0]["reason"]
+
+
+def test_failed_manual_choice_falls_back_to_automatic_routing(monkeypatch):
+    from gateway.nodes.routing import route_model
+    monkeypatch.setattr("gateway.nodes.routing.settings.generation_simulated", lambda: True)
+    out = route_model({"intent": "insurance.claims.status", "risk_score": 0.0, "original_tokens": 10,
+                       "model_choice": "gpt-oss-20b", "failed_models": ["gpt-oss-20b"]})
+    assert out["model_id"] and out["model_id"] != "gpt-oss-20b"
+    assert "fell back to automatic routing" in out["decision_log"][0]["reason"]

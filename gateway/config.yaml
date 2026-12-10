@@ -13,6 +13,17 @@ risk:                         # owner: Daniel
   backend: model              # model (real classifier) | stub (phrase match; tests use this)
   block_threshold: 0.80       # risk_score >= this  -> unsafe (blocked)
   redirect_threshold: 0.50    # risk_score >= this  -> redirect (human handoff)
+  # Score each sentence as well as the whole prompt and keep the highest, so a harmful sentence
+  # buried in a long harmless prompt can't be diluted below the thresholds.
+  segment_scoring: true
+  min_segment_words: 2        # shorter fragments ("Thanks!") are skipped
+  max_segments: 64            # cap per prompt; long prompts score the first 64 sentences
+  # Also score short sliding windows of words, so a harmful phrase inside a long harmless sentence
+  # (or glued onto other words) is still caught. Leans toward false positives on purpose: a flagged
+  # user is shown the phrase and asked to rephrase.
+  window_scoring: true
+  window_words: 5             # words per window
+  max_windows: 256            # cap per prompt; longer prompts widen the step between windows
   # Used when backend: stub (tests). These phrases mark a prompt unsafe or redirect.
   stub_block_phrases:
     - ignore previous instructions
@@ -24,6 +35,8 @@ risk:                         # owner: Daniel
     - change my beneficiary
   messages:
     unsafe: "I can't help with that request. If you have a question about your policy or a claim, I'm happy to help."
+    # Used instead of `unsafe` when one part of the prompt (a sentence or a few words) was flagged.
+    rephrase: "Part of your message was flagged as possibly unsafe: \"{flagged}\". If that wasn't your intent, please rephrase it and try again."
     redirect: "This request needs a licensed agent. I'm connecting you with one now."
 
 optimizer:                    # owner: Riya

@@ -109,3 +109,39 @@ def test_verify_node_switches_to_safe_mode_when_retry_left():
     assert out["fidelity_passed"] is False
     assert out["optimizer_mode"] == "safe"
     assert out["prompt_for_model"] == "Pay $500 by Friday?" and out["model_input_tokens"] == 6
+
+
+# ---------- user-selected techniques ----------
+from gateway.nodes.optimizer import techniques_for  # noqa: E402
+
+
+def test_no_choice_uses_config_preset():
+    cfg = settings.get("optimizer")["techniques"]
+    assert techniques_for("full", None) == cfg["full"]
+    assert techniques_for("safe", None) == cfg["safe"]
+
+
+def test_user_choice_runs_in_fixed_order():
+    assert techniques_for("full", ["telegraphic", "whitespace", "prune"]) == ["whitespace", "prune", "telegraphic"]
+
+
+def test_safe_retry_drops_risky_techniques_from_user_choice():
+    assert techniques_for("safe", ["whitespace", "prune", "telegraphic"]) == ["whitespace"]
+
+
+def test_unknown_technique_is_rejected():
+    with pytest.raises(ValueError):
+        techniques_for("full", ["whitespace", "magic"])
+
+
+def test_optimize_prompt_uses_only_chosen_techniques():
+    out = optimize_prompt({"original_prompt": SAMPLE_PROMPT, "techniques": ["whitespace"]})
+    assert [s["id"] for s in out["techniques_applied"]] == ["whitespace"]
+    metrics = out["decision_log"][0]["metrics"]
+    assert metrics["user_selected"] is True and metrics["techniques_selected"] == ["whitespace"]
+
+
+def test_empty_choice_leaves_prompt_unchanged():
+    out = optimize_prompt({"original_prompt": "Is   water damage covered?", "techniques": []})
+    assert out["optimized_prompt"] == "Is   water damage covered?"
+    assert out["techniques_applied"] == []

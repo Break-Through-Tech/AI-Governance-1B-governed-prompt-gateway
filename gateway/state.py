@@ -14,6 +14,8 @@ class GatewayState(TypedDict, total=False):
     started_at: float                    # time.perf_counter() when the run began
     fidelity_review: bool                # pause for the user if fidelity fails with no retries left
     fidelity_choice: Literal["optimized", "original"] | None  # the user's answer to that pause
+    techniques: list[str] | None         # optimizer techniques the user picked; None uses the config preset
+    model_choice: str | None             # model id the user picked (manual mode); None routes automatically
 
     # 1. classify_intent
     intent: str
@@ -24,6 +26,7 @@ class GatewayState(TypedDict, total=False):
     risk_label: Literal["safe", "unsafe", "redirect"]
     risk_score: float                    # 0 = safe, 1 = certainly unsafe
     risk_categories: list[str]
+    risk_flagged_text: str               # the sentence or word window that decided an unsafe label
 
     # 4. optimize_prompt
     optimizer_mode: Literal["full", "safe"]
@@ -74,7 +77,7 @@ ALWAYS_ALLOWED = {"decision_log", "errors"}
 
 WRITES: dict[str, set[str]] = {
     "classify_intent": {"intent", "intent_confidence", "original_tokens"},
-    "screen_risk": {"risk_label", "risk_score", "risk_categories"},
+    "screen_risk": {"risk_label", "risk_score", "risk_categories", "risk_flagged_text"},
     "handle_unsafe": {"response", "final_status"},
     "optimize_prompt": {"optimized_prompt", "optimized_tokens", "techniques_applied",
                         "optimization_attempts", "optimizer_mode"},

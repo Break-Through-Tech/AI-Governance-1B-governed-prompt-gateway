@@ -89,3 +89,29 @@ def test_optimizer_crash_fails_open():
     assert r["final_status"] == "answered"
     assert r["optimized_prompt"] == "Is water damage covered?"
     assert any(e["node"] == "optimize_prompt" for e in r["errors"])
+
+
+def test_user_chosen_techniques_reach_the_optimizer():
+    r = run(SAMPLE_PROMPT, techniques=["whitespace", "filler"])
+    opt = next(e for e in r["decision_log"] if e["node"] == "optimize_prompt")
+    assert opt["metrics"]["user_selected"] is True
+    assert opt["metrics"]["techniques_selected"] == ["whitespace", "filler"]
+    assert "Auto §9.4" in r["optimized_prompt"]          # no pruning was chosen
+
+
+def test_unknown_technique_is_rejected_before_the_run():
+    import pytest
+    with pytest.raises(ValueError):
+        run("Is water damage covered?", techniques=["nope"])
+
+
+def test_manual_model_choice_reaches_routing():
+    r = run("Is water damage from a burst pipe covered?", model="gpt-oss-120b")
+    route = next(e for e in r["decision_log"] if e["node"] == "route_model")
+    assert r["model_id"] == "gpt-oss-120b" and route["metrics"]["user_selected"] is True
+
+
+def test_unknown_model_is_rejected_before_the_run():
+    import pytest
+    with pytest.raises(ValueError):
+        run("Is water damage covered?", model="not-a-model")

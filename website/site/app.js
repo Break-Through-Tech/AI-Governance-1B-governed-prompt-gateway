@@ -376,6 +376,14 @@
       + (d.risk_label !== 'safe' ? responsePanel() : '');
   }
 
+  // Which methods ran on the latest attempt, and whether the user or the gateway's preset chose them.
+  function selectedRow(d) {
+    const metrics = latest('optimize_prompt')?.metrics ?? {};
+    const names = (d.techniques_applied ?? []).map(t => t.name ?? t.id);
+    const who = metrics.user_selected ? 'chosen by you' : 'gateway preset';
+    return row(`Methods selected (${who})`, names.length ? names.join(', ') : 'None: prompt sent unchanged');
+  }
+
   function optimizer() {
     const d = result;
     if (!latest('optimize_prompt')) return empty('Optimization was skipped for this execution.');
@@ -396,7 +404,8 @@
         + fidelityHow(d.fidelity_checks ?? {}))
       + (d.prompt_for_model && d.prompt_for_model !== d.optimized_prompt
         ? panel('doc', 'Prepared prompt after fidelity verification', quote(d.prompt_for_model)) : '')
-      + panel('compress', 'Applied techniques', techniqueRows.length ? rows(techniqueRows) : quote('No changes reported.'));
+      + panel('compress', 'Applied techniques', rows([selectedRow(d)])
+        + (techniqueRows.length ? rows(techniqueRows) : quote('No changes reported.')));
   }
 
   function cache() {
@@ -463,6 +472,9 @@
       + responsePanel();
   }
 
+  // The dashboard is its own screen (dashboard.js); this page stays rendered behind it.
+  const isDashboard = () => location.hash === '#dashboard';
+
   const views = { overview, risk, optimizer, cache, routing, audit };
   const pageNodes = { risk: 'screen_risk', optimizer: 'optimize_prompt', cache: 'cache_lookup', routing: 'route_model', audit: 'finalize_audit' };
 
@@ -481,6 +493,7 @@
   }
 
   function render() {
+    if (isDashboard()) return;          // dashboard.js draws that screen
     const current = currentStep();
     const [id, title] = steps[current];
     const heading = `<header class="head"><div class="head-text">
@@ -489,7 +502,7 @@
       ${id === 'audit' && result && navigator.clipboard ? `<button type="button" id="copy-log" class="btn btn-ghost">${ICON.copy}Copy log</button>` : ''}
       </header>`;
     const message = {
-      idle: 'Enter a prompt above, then click Next to run the gateway step by step, or Run whole gateway (top right) to run it all at once.',
+      idle: 'Enter a prompt above, then click Next to run the gateway step by step, or Run whole gateway (top right) to run it all at once. Click Dashboard (top right) to see charts and more details for the run.',
       running: 'Waiting for the gateway to finish.',
       failed: 'The request failed before a gateway result could be displayed.'
     }[phase];
@@ -570,7 +583,7 @@
     ({ phase, result } = detail);
     step = detail.step ? { ...detail.step, busy: false } : null;
     // Show the page whose part of the gateway just ran.
-    if (step?.page && location.hash !== '#' + step.page) location.hash = step.page;
+    if (step?.page && !isDashboard() && location.hash !== '#' + step.page) location.hash = step.page;
     render();
   });
   window.addEventListener('hashchange', () => {

@@ -109,3 +109,39 @@
 .fhow-details summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
 .fhow-details summary:hover { color: var(--text-2); }
 .fhow-details[open] summary { margin-bottom: 12px; }
+
+
+/* ---------- prompt box grows to fit the prompt (live-integration.js fitPrompt) ---------- */
+.live-gateway .prompt-in { min-height: 100px; overflow: hidden; resize: none; }
+
+/* ---------- Auto / Manual mode (live-integration.js) ---------- */
+.mode-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.mode-label { font-size: 13px; font-weight: 500; }
+.mode-toggle { display: inline-flex; gap: 6px; }
+.mode-toggle .btn-sm { border: 1px solid var(--line-2); background: transparent; color: var(--text-2); }
+.mode-toggle .btn-sm[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
+.mode-hint { font-size: 12.5px; color: var(--muted); }
+.manual-panel { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--inset); }
+.manual-panel[hidden] { display: none; }
+.methods-list { border: 0; margin: 0; padding: 0; display: grid; gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.methods-list legend { font-size: 13px; font-weight: 500; margin-bottom: 8px; }
+.methods-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: 8px; cursor: pointer; font-size: 13.5px; }
+.methods-item:hover { background: var(--hover); }
+.methods-item input { accent-color: var(--accent); width: 16px; height: 16px; }
+.methods-risk { margin-left: auto; font: 500 11px/1.2 var(--mono); color: var(--caution); }
+.model-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; font-weight: 500; }
+.model-pick select { min-height: 36px; padding: 0 10px; border-radius: 8px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--line-2); font: 400 13px var(--mono); max-width: 100%; }
+.manual-panel :disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* dashboard icon in the header; the dashboard itself is dashboard.js / dashboard.css */
+.dash-btn { align-self: center; display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 16px 0 13px;
+  margin-right: 10px; border-radius: 10px; font: 500 14px/1 var(--sans); text-decoration: none;
+  color: #8EC5F2; background: rgba(79, 162, 230, 0.12); border: 1px solid rgba(142, 197, 242, 0.45); }
+.dash-btn:hover { background: rgba(79, 162, 230, 0.22); border-color: #8EC5F2; color: #CFE6FA; }
+.dash-btn:focus-visible { outline: 2px solid #8EC5F2; outline-offset: 2px; }
+.dash-note { margin: 0; font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.dash-note b { color: #8EC5F2; font-weight: 500; }

@@ -122,10 +122,84 @@ def _route_local(state):
                                       tier=model["tier"], input_price_per_million=0)]}
 
 
+def model_options() -> list[dict]:
+    """Every model the current generation mode can use, and whether it can be picked right now."""
+    local = settings.generation_local()
+    simulated = settings.generation_simulated()
+    installed = ollama_inventory() if local else {}
+    options = []
+    for model in settings.generation_models():
+        if local:
+            available = not installed.get("error") and ollama_model_tag(model["api"]) in installed.get("models", {})
+            why = installed.get("error") or ("" if available else "not installed")
+        elif simulated:
+            available = not (model.get("api_env") or model.get("unless_env")) or bool(provider_model_id(model))
+            why = "" if available else "not configured"
+        else:
+            available = provider_available(model)
+            why = "" if available else "no API key or model id configured"
+        options.append({"id": model["id"], "name": model["api"] if local else model["id"], "tier": model["tier"],
+                        "provider": model["provider"], "price": model.get("price"),
+                        "available": bool(available), "unavailable_reason": why})
+    return options
+
+
+def _required_tier(state) -> tuple[str, dict]:
+    """The tier automatic routing would require, and the facts behind it."""
+    if settings.generation_local():
+        inventory = state.get("local_inventory") or ollama_inventory()
+        _, metrics = local_candidates({**state, "failed_models": []}, inventory)
+        return metrics["minimum_tier"], {"intent_tier": metrics["intent_tier"], "risk_tier": metrics["risk_tier"]}
+    tiers = settings.get("routing")["tier_order"]
+    intent_tier = minimum_tier_for_intent(state.get("intent", "unknown"))
+    risk_tier = minimum_tier_for_risk(state.get("risk_score", 0))
+    return max(intent_tier, risk_tier, key=tiers.index), {"intent_tier": intent_tier, "risk_tier": risk_tier}
+
+
+def _route_manual(state, choice: str):
+    """Manual mode: use the model the user picked, and record how it compares with automatic routing."""
+    model = next((m for m in settings.generation_models() if m["id"] == choice), None)
+    option = next((o for o in model_options() if o["id"] == choice), None)
+    if model is None or not option["available"]:
+        why = "is not configured for this generation mode" if model is None else option["unavailable_reason"]
+        return {**_fallback(state), "decision_log": [decision(
+            "no_eligible_model", f"your chosen model {choice} {why}", user_selected=True, chosen_model=choice)]}
+    if settings.generation_local() and len(state.get("prompt_for_model", "").encode()) > \
+            settings.get("generation")["local_demo"]["max_prompt_bytes"]:
+        return {**_fallback(state), "decision_log": [decision(
+            "no_eligible_model", f"your chosen model {model['api']}: prepared prompt exceeds the local context limit",
+            user_selected=True, chosen_model=choice)]}
+    tiers = settings.get("routing")["tier_order"]
+    required, why = _required_tier(state)
+    tokens = state.get("model_input_tokens", state.get("original_tokens", 0))
+    cost = 0.0 if settings.generation_local() else estimate_cost(model, tokens)
+    below = tiers.index(model["tier"]) < tiers.index(required)
+    name = model["api"] if settings.generation_local() else model["id"]
+    reason = (f"manual mode: you chose {name} ({model['tier']}); automatic routing would require at least "
+              f"{required} (intent {why['intent_tier']}, risk {why['risk_tier']})"
+              + ("; your choice is BELOW that tier" if below else ""))
+    return {"model_id": model["id"], "model_tier": model["tier"], "cost_estimate": cost,
+            "decision_log": [decision(model["id"], reason, user_selected=True, selected_model=name,
+                                      tier=model["tier"], required_tier=required, below_required_tier=below,
+                                      **why, input_tokens=tokens, cost_estimate=cost,
+                                      input_price_per_million=0 if settings.generation_local() else model.get("price"),
+                                      profile="manual")]}
+
+
 @safe_node("route_model", fallback=_fallback)
 def route_model(state):
-    if settings.generation_local():
-        return _route_local(state)
+    choice = state.get("model_choice")
+    if choice and choice not in state.get("failed_models", []):
+        return _route_manual(state, choice)
+    out = _route_local(state) if settings.generation_local() else _route_auto(state)
+    if choice:   # the user's model failed during generation: fall back to automatic routing
+        entry = out["decision_log"][0]
+        entry["reason"] = f"your chosen model {choice} failed; fell back to automatic routing. " + entry["reason"]
+        entry["metrics"]["user_choice_failed"] = choice
+    return out
+
+
+def _route_auto(state):
     failed = state.get("failed_models", [])
     intent = state.get("intent", "unknown")
     

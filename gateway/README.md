@@ -89,11 +89,24 @@ related pipeline steps, not tied to one person.
 - **`screen_risk`**: runs the toxicity/jailbreak classifier (`notebooks/classification_jbb_finetune_v2_ran.ipynb`)
   on the **original** prompt. It always runs before optimization, because compressing first could hide or
   remove jailbreak wording, and there's no reason to optimize a prompt that's going to be blocked.
-- **`handle_unsafe`**: a terminal branch. `unsafe` gets a policy refusal. `redirect` gets a safe handoff
+  With `risk.segment_scoring` on, it also scores each sentence and line on its own and keeps the highest
+  score, so one harmful sentence can't be diluted by a long harmless prompt around it.
+  With `risk.window_scoring` on, it also scores every run of `risk.window_words` words, so a harmful phrase
+  inside a long harmless sentence (or glued onto other words) is still caught. This leans toward false
+  positives on purpose.
+- **`handle_unsafe`**: a terminal branch. `unsafe` gets a policy refusal. When one sentence or word window decided the block,
+  the refusal quotes it and asks the user to rephrase (`risk.messages.rephrase`). `redirect` gets a safe handoff
   message (e.g. "routing you to a licensed agent"). The prompt never reaches a model.
 - **`optimize_prompt`**: applies the optimizer techniques (whitespace, markup, filler, concise rewriting,
   dedup, plus the risky ones: context pruning and article dropping). In `safe` mode it skips the techniques
-  marked `risk: true`.
+  marked `risk: true`. If the user picked techniques before the run (`techniques` in the state, from the
+  dashboard's methods dialog or the API), it runs only those; a `safe`-mode retry drops the risky ones from
+  that pick. `techniques: None` uses the `optimizer.techniques` presets in `config.yaml`.
+- **Auto vs Manual mode (dashboard).** Auto sends neither field, so the gateway picks the techniques and the
+  model. Manual sends `techniques` and `model` (ids from `GET /gateway/techniques` and `GET /gateway/models`).
+  In manual mode `route_model` uses the chosen model, logs the tier automatic routing would have required,
+  and flags a choice below it. If that model fails, routing falls back to automatic. Cached answers are
+  only reused for the same manual model choice.
 - **`verify_fidelity`**: runs three checks, and all three must pass:
   1. **Similarity**: original vs optimized, at least `min_similarity`. The `lexical` backend (default, no
      dependencies) is cosine similarity over content words. `embedding` uses sentence-transformers.
@@ -172,6 +185,8 @@ class GatewayState(TypedDict, total=False):
     started_at: float                    # time.perf_counter() when the run began
     fidelity_review: bool                # pause for the user if fidelity fails with no retries left
     fidelity_choice: Literal["optimized", "original"] | None  # the user's answer to that pause
+    techniques: list[str] | None         # optimizer techniques the user picked; None uses the config preset
+    model_choice: str | None             # model id the user picked (manual mode); None routes automatically
 
     # 1. classify_intent
     intent: str
@@ -279,6 +294,9 @@ The router functions are in `gateway/routers.py`. Each one returns the branch la
 
 How `screen_risk` sets `risk_label`:
 `risk_score >= risk.block_threshold` → `unsafe`, `risk_score >= risk.redirect_threshold` → `redirect`, otherwise `safe`.
+With `risk.segment_scoring` and `risk.window_scoring`, `risk_score` is the highest of the whole-prompt score,
+each sentence's score and each word window's score; the decision log records `whole_prompt_score` and, when a
+sentence or window decided it, `flagged_segment` and `flagged_by` (`sentence` or `window`).
 
 ---
 
